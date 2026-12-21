@@ -1,0 +1,14 @@
+{
+	"name": "urtk",
+	"private": true,
+	"version": "0.1.0",
+	"description": "Universal Review Toolkit — modular hardware + software review workspace",
+	"license": "MIT",
+	"type": "module",
+	"scripts": {
+		"dev": "pnpm --filter @urtk/standalone dev",
+		"build": "pnpm --filter @urtk/standalone build",
+		"check": "pnpm --filter @urtk/standalone check"
+	},
+	"packageManager": "pnpm@11.5.0"
+}

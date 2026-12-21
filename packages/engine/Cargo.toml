@@ -1,0 +1,18 @@
+[package]
+name = "urtk-engine"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "URTK Rust backend worker: pinned git inspection, diffs, pre-checks, BOM/DRC, caching, and MCP"
+
+[dependencies]
+axum = "0.8"
+chrono = { version = "0.4", features = ["serde"] }
+hex = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tokio = { version = "1", features = ["full"] }
+tower-http = { version = "0.6", features = ["cors", "trace"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }

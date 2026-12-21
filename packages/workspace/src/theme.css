@@ -1,0 +1,197 @@
+/* URTK Design System
+   Synthesizes:
+   - BoardUI: two-layer nested tonal trays, font-weight 500 restraint, hairline borders,
+     halo micro-dot status controls, pastel borderless badges, tabular-nums
+   - Arc UI & Kobra: monochrome high-contrast primary CTAs, deep neutral dark mode
+   - EvilCharts: nested frame headers with monospace metadata labels
+   - Glimpse: self-hosted Nunito / SF Pro Rounded typography */
+
+@font-face {
+	font-family: 'Nunito';
+	font-style: normal;
+	font-weight: 400 800;
+	font-display: swap;
+	src: url('/fonts/nunito-latin-var.woff2') format('woff2');
+	unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304,
+		U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+:root {
+	color-scheme: light dark;
+	/* Exact Glimpse rounded stack: native SF Pro Rounded on Apple devices, self-hosted Nunito everywhere else */
+	--font-display: ui-rounded, 'SF Pro Rounded', 'Nunito', system-ui, sans-serif;
+	--font-sans: ui-rounded, 'SF Pro Rounded', 'Nunito', system-ui, sans-serif;
+	--font-mono: 'JetBrains Mono', ui-monospace, 'SF Mono', SFMono-Regular, Menlo, monospace;
+
+	/* BoardUI tonal geometry */
+	--r-tray: 18px;
+	--r-card: 13px;
+	--r-control: 9px;
+	--r-badge: 6px;
+	--r-pill: 999px;
+}
+
+:root,
+:root[data-theme='light'] {
+	color-scheme: light;
+	/* Page canvas (subtle neutral backdrop so white cards lift gently without heavy shadows) */
+	--color-bg: #f6f6f7;
+	/* Nested outer tray (BoardUI secondary surface) */
+	--color-tray: #f1f2f4;
+	/* Pure crisp inner card */
+	--color-surface: #ffffff;
+	--color-surface-2: #f4f5f6;
+	--color-surface-hover: #eceef1;
+	--color-code-bg: #f9f9fb;
+
+	/* Hairline borders (opaque frame line prevents double-alpha hotspots where SVG ears meet CSS borders) */
+	--color-border: rgba(15, 17, 21, 0.065);
+	--color-border-strong: rgba(15, 17, 21, 0.12);
+	--color-frame-border: #dfdfdf;
+
+	/* Text hierarchy */
+	--color-fg: #111214;
+	--color-fg-2: #3d414a;
+	--color-fg-muted: #6c727f;
+	--color-fg-faint: #989eaa;
+
+	/* High-contrast monochrome primary CTA (Arc UI / Kobra craft) */
+	--color-cta: #111214;
+	--color-cta-hover: #25272c;
+	--color-on-cta: #ffffff;
+
+	/* Restrained functional accents */
+	--color-accent: #111214;
+	--color-accent-hover: #25272c;
+	--color-accent-soft: rgba(17, 18, 20, 0.06);
+	--color-accent-fg: #111214;
+	--color-on-accent: #ffffff;
+
+	/* BoardUI pastel status pairs (borderless, calm) */
+	--color-ok: #15803d;
+	--color-ok-dot: #22c55e;
+	--color-ok-halo: rgba(34, 197, 94, 0.22);
+	--color-ok-soft: #ecfccb;
+	--color-ok-text: #3f6212;
+
+	--color-warn: #b45309;
+	--color-warn-dot: #f59e0b;
+	--color-warn-halo: rgba(245, 158, 11, 0.24);
+	--color-warn-soft: #fef3c7;
+	--color-warn-text: #92400e;
+
+	--color-danger: #be123c;
+	--color-danger-dot: #f43f5e;
+	--color-danger-halo: rgba(244, 63, 94, 0.2);
+	--color-danger-soft: #ffe4e6;
+	--color-danger-text: #9f1239;
+
+	--color-info: #4338ca;
+	--color-info-dot: #6366f1;
+	--color-info-halo: rgba(99, 102, 241, 0.2);
+	--color-info-soft: #eef2ff;
+	--color-info-text: #3730a3;
+
+	--color-ai: #6d28d9;
+	--color-attention: #c2410c;
+
+	--shadow-xs: 0 1px 2px rgba(15, 17, 21, 0.045);
+	--shadow-card: 0 1px 2px rgba(15, 17, 21, 0.03), 0 0 0 1px rgba(15, 17, 21, 0.055);
+	--shadow-pop: 0 10px 30px rgba(15, 17, 21, 0.12), 0 0 0 1px rgba(15, 17, 21, 0.06);
+}
+
+:root[data-theme='dark'] {
+	color-scheme: dark;
+	/* Pitch-black canvas with softly lifted noir surfaces */
+	--color-bg: #000000;
+	--color-tray: #121216;
+	--color-surface: #0b0b0e;
+	--color-surface-2: #19191f;
+	--color-surface-hover: #22222a;
+	--color-code-bg: #050507;
+
+	--color-border: rgba(255, 255, 255, 0.085);
+	--color-border-strong: rgba(255, 255, 255, 0.16);
+	--color-frame-border: rgba(255, 255, 255, 0.13);
+
+	--color-fg: #f5f5f7;
+	--color-fg-2: #d4d4d8;
+	--color-fg-muted: #8e8e96;
+	--color-fg-faint: #55555d;
+
+	/* Pure monochrome primary CTA */
+	--color-cta: #ffffff;
+	--color-cta-hover: #e4e4e7;
+	--color-on-cta: #000000;
+
+	--color-accent: #f5f5f7;
+	--color-accent-hover: #ffffff;
+	--color-accent-soft: rgba(255, 255, 255, 0.09);
+	--color-accent-fg: #f5f5f7;
+	--color-on-accent: #000000;
+
+	--color-ok: #4ade80;
+	--color-ok-dot: #22c55e;
+	--color-ok-halo: rgba(34, 197, 94, 0.25);
+	--color-ok-soft: rgba(34, 197, 94, 0.14);
+	--color-ok-text: #86efac;
+
+	--color-warn: #fbbf24;
+	--color-warn-dot: #f59e0b;
+	--color-warn-halo: rgba(245, 158, 11, 0.24);
+	--color-warn-soft: rgba(245, 158, 11, 0.14);
+	--color-warn-text: #fcd34d;
+
+	--color-danger: #fb7185;
+	--color-danger-dot: #f43f5e;
+	--color-danger-halo: rgba(244, 63, 94, 0.24);
+	--color-danger-soft: rgba(244, 63, 94, 0.14);
+	--color-danger-text: #fda4af;
+
+	--color-info: #818cf8;
+	--color-info-dot: #6366f1;
+	--color-info-halo: rgba(99, 102, 241, 0.24);
+	--color-info-soft: rgba(99, 102, 241, 0.16);
+	--color-info-text: #a5b4fc;
+
+	--color-ai: #c4b5fd;
+	--color-attention: #fb923c;
+
+	--shadow-xs: 0 1px 0 rgba(255, 255, 255, 0.04) inset;
+	--shadow-card: 0 1px 0 rgba(255, 255, 255, 0.035) inset, 0 0 0 1px rgba(255, 255, 255, 0.06);
+	--shadow-pop: 0 18px 50px rgba(0, 0, 0, 0.8), 0 0 0 1px rgba(255, 255, 255, 0.1);
+}
+
+* {
+	box-sizing: border-box;
+}
+
+html,
+body {
+	margin: 0;
+	height: 100%;
+	background: var(--color-bg);
+	color: var(--color-fg);
+	font-family: var(--font-sans);
+	font-size: 14px;
+	font-weight: 400;
+	-webkit-font-smoothing: antialiased;
+	-moz-osx-font-smoothing: grayscale;
+}
+
+button,
+input,
+textarea,
+select {
+	font-family: inherit;
+	color: inherit;
+}
+
+:focus-visible {
+	outline: 2px solid var(--color-fg);
+	outline-offset: 2px;
+}
+
+.num {
+	font-variant-numeric: tabular-nums;
+}
