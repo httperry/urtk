@@ -50,17 +50,24 @@
 				const instVx = (posLeft - prevLeft) / dt;
 				smoothVx = smoothVx * 0.65 + (instVx / 1000) * 0.35;
 				const speed = Math.min(1, Math.abs(instVx) / 560);
-				const tx = 1 + speed * 0.16;
-				const ty = 1 - speed * 0.11;
+				const tx = 1 + speed * 0.14;
+				const ty = 1 - speed * 0.1;
 				const sk = 1 - Math.exp(-18 * dt);
 				stretchX += (tx - stretchX) * sk;
 				stretchY += (ty - stretchY) * sk;
+				if (trackEl) {
+					const inset = 3;
+					const extra = Math.max(0, ((stretchX - 1) * posWidth) / 2);
+					const minPos = inset + extra;
+					const maxPos = Math.max(minPos, trackEl.clientWidth - inset - posWidth - extra);
+					posLeft = Math.max(minPos, Math.min(maxPos, posLeft));
+				}
 				rafId = requestAnimationFrame(step);
 				return;
 			}
 
 			const stiffness = 300;
-			const damping = 18;
+			const damping = 22;
 			const ax = (targetLeft - posLeft) * stiffness - velLeft * damping;
 			velLeft += ax * dt;
 			posLeft += velLeft * dt;
@@ -70,11 +77,27 @@
 			posWidth += velWidth * dt;
 
 			const normSpeed = Math.min(1, Math.abs(velLeft) / 480);
-			const tx = 1 + normSpeed * 0.16;
-			const ty = 1 - normSpeed * 0.11;
+			const tx = 1 + normSpeed * 0.14;
+			const ty = 1 - normSpeed * 0.1;
 			const sk = 1 - Math.exp(-20 * dt);
 			stretchX += (tx - stretchX) * sk;
 			stretchY += (ty - stretchY) * sk;
+
+			// Clamp pill (including horizontal scale) strictly inside the track padding
+			if (trackEl) {
+				const inset = 3;
+				const trackW = trackEl.clientWidth;
+				const extra = Math.max(0, ((stretchX - 1) * posWidth) / 2);
+				const minPos = inset + extra;
+				const maxPos = Math.max(minPos, trackW - inset - posWidth - extra);
+				if (posLeft < minPos) {
+					posLeft = minPos;
+					if (velLeft < 0) velLeft = 0;
+				} else if (posLeft > maxPos) {
+					posLeft = maxPos;
+					if (velLeft > 0) velLeft = 0;
+				}
+			}
 
 			const settled =
 				Math.abs(targetLeft - posLeft) < 0.25 &&
@@ -203,7 +226,10 @@
 				hoverId = null;
 				return;
 			}
-			const releaseVx = performance.now() - lastTime > 90 ? 0 : smoothVx * 1000;
+			const releaseVx =
+				performance.now() - lastTime > 90
+					? 0
+					: Math.max(-1400, Math.min(1400, smoothVx * 1000));
 			const center = targetLeft + targetWidth / 2;
 			let target = buttons[0];
 			let best = Infinity;
@@ -280,6 +306,7 @@
 		border: 1px solid var(--color-frame-border);
 		user-select: none;
 		touch-action: none;
+		overflow: hidden;
 	}
 	.ps.is-dragging {
 		cursor: grabbing;

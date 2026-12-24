@@ -301,19 +301,21 @@
 		rubric.length > 0 ? RING_C * (1 - checkedCount / rubric.length) : RING_C
 	);
 
+	let liveDiffFiles = $state<import('@urtk/types').DiffFile[] | null>(null);
+
 	let availableTabs = $derived<Array<{ id: MainTabId; label: string; count?: number }>>(
 		ship?.kind === 'hardware'
 			? [
 					{ id: 'overview', label: 'Overview' },
 					{ id: 'hardware', label: 'Hardware' },
 					{ id: 'bom', label: 'BOM', count: ship.bom.length },
-					{ id: 'diff', label: 'Diff', count: ship.diffSinceLastShip.length },
+					{ id: 'diff', label: 'Diff', count: liveDiffFiles?.length ?? ship.diffSinceLastShip.length },
 					{ id: 'code', label: 'Code' },
 					{ id: 'history', label: 'Past Projects', count: pastProjects.length }
 				]
 			: [
 					{ id: 'overview', label: 'Overview' },
-					{ id: 'diff', label: 'Diff', count: ship?.diffSinceLastShip.length ?? 0 },
+					{ id: 'diff', label: 'Diff', count: liveDiffFiles?.length ?? ship?.diffSinceLastShip.length ?? 0 },
 					{ id: 'code', label: 'Code' },
 					{ id: 'history', label: 'Past Projects', count: pastProjects.length }
 				]
@@ -390,18 +392,25 @@
 				const instVx = (tabPosLeft - prevLeft) / dt; // px/s
 				tabSmoothVx = tabSmoothVx * 0.65 + (instVx / 1000) * 0.35;
 				const speed = Math.min(1, Math.abs(instVx) / 600);
-				const tx = 1 + speed * 0.19;
-				const ty = 1 - speed * 0.13;
+				const tx = 1 + speed * 0.16;
+				const ty = 1 - speed * 0.11;
 				const sk = 1 - Math.exp(-18 * dt);
 				tabStretchX += (tx - tabStretchX) * sk;
 				tabStretchY += (ty - tabStretchY) * sk;
+				if (tabEl) {
+					const inset = 4;
+					const extra = Math.max(0, ((tabStretchX - 1) * tabPosWidth) / 2);
+					const minPos = inset + extra;
+					const maxPos = Math.max(minPos, tabEl.scrollWidth - inset - tabPosWidth - extra);
+					tabPosLeft = Math.max(minPos, Math.min(maxPos, tabPosLeft));
+				}
 				tabRafId = requestAnimationFrame(step);
 				return;
 			}
 
-			// Lively underdamped spring settle (click glides + drag drops)
+			// Lively spring settle clamped inside the track (no edge overshoot)
 			const stiffness = 280;
-			const damping = 17;
+			const damping = 21;
 			const ax = (tabTargetLeft - tabPosLeft) * stiffness - tabVelLeft * damping;
 			tabVelLeft += ax * dt;
 			tabPosLeft += tabVelLeft * dt;
@@ -412,11 +421,25 @@
 
 			// Visible velocity-proportional squash/stretch from pill speed
 			const normSpeed = Math.min(1, Math.abs(tabVelLeft) / 520);
-			const tx = 1 + normSpeed * 0.18;
-			const ty = 1 - normSpeed * 0.125;
+			const tx = 1 + normSpeed * 0.15;
+			const ty = 1 - normSpeed * 0.11;
 			const sk = 1 - Math.exp(-20 * dt);
 			tabStretchX += (tx - tabStretchX) * sk;
 			tabStretchY += (ty - tabStretchY) * sk;
+
+			if (tabEl) {
+				const inset = 4;
+				const extra = Math.max(0, ((tabStretchX - 1) * tabPosWidth) / 2);
+				const minPos = inset + extra;
+				const maxPos = Math.max(minPos, tabEl.scrollWidth - inset - tabPosWidth - extra);
+				if (tabPosLeft < minPos) {
+					tabPosLeft = minPos;
+					if (tabVelLeft < 0) tabVelLeft = 0;
+				} else if (tabPosLeft > maxPos) {
+					tabPosLeft = maxPos;
+					if (tabVelLeft > 0) tabVelLeft = 0;
+				}
+			}
 
 			const settled =
 				Math.abs(tabTargetLeft - tabPosLeft) < 0.25 &&
@@ -530,7 +553,10 @@
 
 			// Carry real cursor release velocity (px/s) into the spring
 			const timeSinceMove = performance.now() - tabLastTime;
-			const releaseVx = timeSinceMove > 90 ? 0 : tabSmoothVx * 1000;
+			const releaseVx =
+				timeSinceMove > 90
+					? 0
+					: Math.max(-1400, Math.min(1400, tabSmoothVx * 1000));
 
 			const center = tabTargetLeft + tabTargetWidth / 2;
 			let target = buttons[0];
@@ -670,6 +696,21 @@
 		selY = Math.max(60, rect.top - 46);
 	}
 
+	function handleExternalSelection(
+		text: string,
+		rect: { left: number; top: number; width: number; height: number } | null
+	) {
+		const trimmed = text.trim();
+		if (trimmed.length < 4 || !rect) {
+			selText = '';
+			return;
+		}
+		selText = trimmed.slice(0, 400);
+		selSourceTab = activeTab;
+		selX = Math.max(16, Math.min(window.innerWidth - 260, rect.left + rect.width / 2 - 115));
+		selY = Math.max(60, rect.top - 46);
+	}
+
 	function addPinFromSelection() {
 		if (!activeId || !selText) return;
 		const id = `pin-${Date.now()}`;
@@ -748,12 +789,45 @@
 		flags = fl;
 		selectedFile = firstFile(loaded.files);
 
+		// Enrich with modular server-side past projects provider (e.g. past-projects / ships.hackclub.com)
+		const gh = loaded.maker?.githubUsername || loaded.repoUrl?.match(/github\.com\/([^/]+)/i)?.[1] || '';
+		const qs = new URLSearchParams();
+		if (gh) qs.set('github', gh);
+		if (loaded.maker?.slackId) qs.set('slackId', loaded.maker.slackId);
+		if (loaded.makerName) qs.set('name', loaded.makerName);
+		if (loaded.repoUrl) qs.set('excludeRepo', loaded.repoUrl);
+		if ([...qs.keys()].length > 0) {
+			fetch(`/api/past-projects?${qs.toString()}`)
+				.then((r) => (r.ok ? r.json() : []))
+				.then((remote: PastProject[]) => {
+					if (activeId !== id || !Array.isArray(remote) || remote.length === 0) return;
+					const seen = new Set(remote.map((p) => (p.repoUrl ?? p.id).toLowerCase().replace(/\/+$/, '')));
+					const kept = past.filter((p) => !seen.has((p.repoUrl ?? p.id).toLowerCase().replace(/\/+$/, '')));
+					pastProjects = [...remote, ...kept];
+				})
+				.catch(() => {});
+		}
+
 		const map: Record<string, boolean> = {};
 		for (const c of loaded.initialChecks ?? []) map[c.rubricId] = c.passed;
 		checks = map;
 
 		activeTab = 'overview';
 		overviewSubTab = 'journal';
+		hwSubTab = 'viewer';
+		liveDrcReport = null;
+		liveErcReport = null;
+		hwMounted = false;
+		liveBomCsv = undefined;
+		liveBomUrl = undefined;
+		liveBomShipId = '';
+		liveDiffCommits = [];
+		liveDiffFiles = null;
+		liveDiffFrom = undefined;
+		liveDiffTo = undefined;
+		liveDiffError = null;
+		liveDiffShipId = '';
+		editingDeflatePill = false;
 		journalDeflates = {};
 		editingJournalId = null;
 		lapseModalEntry = null;
@@ -863,6 +937,236 @@
 	let makerFlyoutOpen = $state(false);
 	let descExpanded = $state(false);
 	let overviewSubTab = $state<'journal' | 'readme'>('journal');
+	let hwSubTab = $state<'viewer' | 'checks'>('viewer');
+	let hwCollapseSignal = $state(0);
+	let hwOpenSignal = $state(0);
+	let hwFocusSeq = 0;
+	type HwCheckReport = {
+		tool: string;
+		passed: boolean;
+		errors: number;
+		warnings: number;
+		violations: { severity: 'error' | 'warning' | 'info'; code: string; message: string; location?: string }[];
+	};
+	let liveDrcReport = $state<HwCheckReport | null>(null);
+	let liveErcReport = $state<HwCheckReport | null>(null);
+	let hwFocusRequest = $state<{
+		id: number;
+		xMm: number;
+		yMm: number;
+		layer?: string;
+		path?: string;
+		label: string;
+		severity: 'error' | 'warning' | 'info';
+	} | null>(null);
+
+	function locateHardwareViolation(v: {
+		code: string;
+		message: string;
+		severity: 'error' | 'warning' | 'info';
+		location?: string;
+	}) {
+		const loc = v.location ?? '';
+		const coord = loc.match(/\(\s*(-?\d+(?:\.\d+)?)\s*(?:mm)?\s*,\s*(-?\d+(?:\.\d+)?)\s*(?:mm)?\s*\)/i);
+		const isFilePath = !coord && /[/.]/.test(loc) && !loc.includes('@');
+		const xMm = coord ? Number(coord[1]) : 0;
+		const yMm = coord ? Number(coord[2]) : 0;
+		const layer = coord ? loc.split('@')[0]?.trim() || undefined : undefined;
+		hwSubTab = 'viewer';
+		hwFocusSeq++;
+		hwFocusRequest = {
+			id: hwFocusSeq,
+			xMm,
+			yMm,
+			layer,
+			path: isFilePath ? loc.trim() : undefined,
+			label: `${v.code}: ${v.message}`,
+			severity: v.severity
+		};
+	}
+	let hwLeftOpen = $state(false);
+	let hwMounted = $state(false);
+	let liveBomCsv = $state<string | undefined>(undefined);
+	let liveBomUrl = $state<string | undefined>(undefined);
+	let liveBomShipId = '';
+	let liveDiffCommits = $state<Array<{ sha: string; message: string; date?: string }>>([]);
+	let liveDiffFrom = $state<string | undefined>(undefined);
+	let liveDiffTo = $state<string | undefined>(undefined);
+	let liveDiffLoading = $state(false);
+	let liveDiffError = $state<string | null>(null);
+	let liveDiffShipId = '';
+
+	function parseGitHubPatch(patch?: string): import('@urtk/types').DiffFile['hunks'] {
+		if (!patch) return [];
+		const out: import('@urtk/types').DiffFile['hunks'] = [];
+		let oldLine = 0;
+		let newLine = 0;
+		for (const line of patch.split('\n')) {
+			const hm = line.match(/^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
+			if (hm) {
+				oldLine = Number.parseInt(hm[1], 10);
+				newLine = Number.parseInt(hm[2], 10);
+				out.push({ kind: 'hunk', content: line });
+			} else if (line.startsWith('+')) {
+				out.push({ kind: 'add', newLine: newLine++, content: line.slice(1) });
+			} else if (line.startsWith('-')) {
+				out.push({ kind: 'del', oldLine: oldLine++, content: line.slice(1) });
+			} else {
+				out.push({ kind: 'context', oldLine: oldLine++, newLine: newLine++, content: line.startsWith(' ') ? line.slice(1) : line });
+			}
+		}
+		return out;
+	}
+
+	async function loadGitHubCompare(repoSlug: string, baseSha: string, headSha: string) {
+		liveDiffLoading = true;
+		liveDiffError = null;
+		liveDiffFrom = baseSha;
+		liveDiffTo = headSha;
+		try {
+			const res = await fetch(`https://api.github.com/repos/${repoSlug}/compare/${baseSha}...${headSha}`);
+			if (!res.ok) {
+				liveDiffError = `GitHub compare returned HTTP ${res.status}.`;
+				liveDiffFiles = [];
+				return;
+			}
+			const data = (await res.json()) as {
+				files?: Array<{
+					filename: string;
+					status: string;
+					additions: number;
+					deletions: number;
+					patch?: string;
+				}>;
+			};
+			liveDiffFiles = (data.files ?? []).map((f) => ({
+				path: f.filename,
+				status:
+					f.status === 'added'
+						? 'added'
+						: f.status === 'removed'
+							? 'deleted'
+							: f.status === 'renamed'
+								? 'renamed'
+								: 'modified',
+				insertions: f.additions ?? 0,
+				deletions: f.deletions ?? 0,
+				hunks: parseGitHubPatch(f.patch)
+			}));
+		} catch {
+			liveDiffError = 'Failed to load diff from GitHub.';
+			liveDiffFiles = [];
+		} finally {
+			liveDiffLoading = false;
+		}
+	}
+	let hwRestoreLeftOnClose = false;
+	let hwRestoreRightTab: SideTabId | null = null;
+	let prevSideTab: SideTabId | null = null;
+	let editingDeflatePill = $state(false);
+	let deflatePillInput = $state('');
+
+	function formatHoursPadded(hours: number): string {
+		const totalMin = Math.max(0, Math.round(hours * 60));
+		const h = Math.floor(totalMin / 60);
+		const m = totalMin % 60;
+		return `${String(h).padStart(2, '0')}h ${String(m).padStart(2, '0')}m`;
+	}
+
+	function openDeflatePill() {
+		deflatePillInput = hoursDeflated > 0 ? formatHoursPadded(hoursDeflated) : '';
+		editingDeflatePill = true;
+	}
+
+	function applyDeflatePill() {
+		const parsed = parseHoursInput(deflatePillInput);
+		if (parsed === null || parsed <= 0) {
+			deflateHours = '';
+		} else {
+			const clamped = rawTotal > 0 ? Math.min(rawTotal, parsed) : parsed;
+			deflateHours = String(Math.round(clamped * 100) / 100);
+		}
+		editingDeflatePill = false;
+	}
+
+	$effect(() => {
+		if (activeTab === 'hardware' && ship?.kind === 'hardware') {
+			hwMounted = true;
+		}
+		if (ship?.repoUrl && liveDiffShipId !== ship.id) {
+			const sid = ship.id;
+			liveDiffShipId = sid;
+			const m = ship.repoUrl.match(/github\.com\/([^/]+\/[^/]+?)(?:\.git|\/|$)/i);
+			if (m) {
+				const repoSlug = m[1];
+				const prevSha = ship.previousShipCommitSha;
+				liveDiffLoading = true;
+				liveDiffError = null;
+				fetch(`https://api.github.com/repos/${repoSlug}/commits?per_page=15`)
+					.then((r) => (r.ok ? r.json() : []))
+					.then(async (list: Array<{ sha: string; commit: { message: string; author?: { date?: string } } }>) => {
+						if (ship?.id !== sid || !Array.isArray(list) || list.length === 0) {
+							liveDiffLoading = false;
+							return;
+						}
+						liveDiffCommits = list.map((c) => ({
+							sha: c.sha,
+							message: c.commit.message.split('\n')[0] ?? c.sha.slice(0, 7),
+							date: c.commit.author?.date
+						}));
+						const headSha = list[0].sha;
+						const baseSha = prevSha && prevSha !== headSha ? prevSha : (list[Math.min(5, list.length - 1)]?.sha ?? headSha);
+						await loadGitHubCompare(repoSlug, baseSha, headSha);
+					})
+					.catch(() => {
+						liveDiffError = 'Failed to fetch commit history from GitHub.';
+						liveDiffLoading = false;
+					});
+			}
+		}
+		if (activeTab === 'bom' && ship?.kind === 'hardware' && ship.repoUrl && liveBomShipId !== ship.id) {
+			const sid = ship.id;
+			liveBomShipId = sid;
+			const m = ship.repoUrl.match(/github\.com\/([^/]+\/[^/]+?)(?:\.git|\/|$)/i);
+			if (m) {
+				const repoSlug = m[1];
+				const ref = ship.repoCommitSha || 'main';
+				const candidates = ['BOM/BOM.csv', 'BOM/bom.csv', 'bom.csv', 'BOM.csv'];
+				(async () => {
+					for (const p of candidates) {
+						try {
+							const res = await fetch(`https://raw.githubusercontent.com/${repoSlug}/${ref}/${p}`);
+							if (res.ok) {
+								const txt = await res.text();
+								if (ship?.id === sid && txt.trim()) {
+									liveBomCsv = txt;
+									liveBomUrl = `https://github.com/${repoSlug}/blob/${ref}/${p}`;
+									break;
+								}
+							}
+						} catch {}
+					}
+				})();
+			}
+		}
+	});
+
+	$effect(() => {
+		const cur = sideTab;
+		if (prevSideTab === null && cur !== null && activeTab === 'hardware' && hwSubTab === 'viewer') {
+			if (hwLeftOpen) {
+				hwRestoreLeftOnClose = true;
+				hwRestoreRightTab = null;
+				hwCollapseSignal++;
+			}
+		} else if (prevSideTab !== null && cur === null && activeTab === 'hardware' && hwSubTab === 'viewer') {
+			if (hwRestoreLeftOnClose) {
+				hwRestoreLeftOnClose = false;
+				hwOpenSignal++;
+			}
+		}
+		prevSideTab = cur;
+	});
 	let journalDeflates = $state<Record<string, number>>({});
 	let editingJournalId = $state<string | null>(null);
 	let journalDeflateInput = $state('');
@@ -924,12 +1228,30 @@
 	});
 
 	function formatJournalDate(iso?: string): string {
-		if (!iso) return '';
+		if (!iso) return 'Undated';
 		const d = new Date(iso);
 		if (Number.isNaN(d.getTime())) return iso;
-		return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+		return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
 	}
+
+	let groupedJournalEntries = $derived.by(() => {
+		const groups: Array<{ key: string; label: string; entries: JournalEntryItem[] }> = [];
+		const byKey = new Map<string, { key: string; label: string; entries: JournalEntryItem[] }>();
+		for (const entry of sortedJournalEntries) {
+			const label = formatJournalDate(entry.loggedAt);
+			const key = label;
+			let group = byKey.get(key);
+			if (!group) {
+				group = { key, label, entries: [] };
+				byKey.set(key, group);
+				groups.push(group);
+			}
+			group.entries.push(entry);
+		}
+		return groups;
+	});
 	let coverModalUrl = $state<string | null>(null);
+	let coverModalAlt = $state('');
 	let coverZoom = $state(1);
 	let coverPanX = $state(0);
 	let coverPanY = $state(0);
@@ -946,8 +1268,9 @@
 	const COVER_MIN_ZOOM = 1;
 	const COVER_MAX_ZOOM = 5;
 
-	function openCoverModal(url: string) {
+	function openCoverModal(url: string, alt = '') {
 		coverModalUrl = url;
+		coverModalAlt = alt;
 		coverModalOpen = true;
 		resetCoverZoom();
 	}
@@ -1270,6 +1593,25 @@
 					<CaretRight size={14} weight="bold" />
 				</button>
 			</div>
+			{#if activeTab !== 'overview' && ship}
+				{@const abCover = ship.coverImageUrl ?? ship.screenshots?.[0]}
+				{@const abMaker = ship.maker?.fullName ?? ship.makerName}
+				<span class="divider"></span>
+				<button
+					type="button"
+					class="ab-project"
+					onclick={() => selectTab('overview')}
+					title="Back to Overview"
+				>
+					{#if abCover}
+						<img class="ab-project-cover" src={abCover} alt="" />
+					{/if}
+					<span class="ab-project-text">
+						<span class="ab-project-title">{ship.projectName}</span>
+						<span class="ab-project-maker">{abMaker}</span>
+					</span>
+				</button>
+			{/if}
 		</div>
 
 		<div class="ab-center">
@@ -1369,7 +1711,81 @@
 				</div>
 
 				<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-				<div class="pane-scroll" role="region" aria-label="Evidence viewer" onmouseup={handleSelection}>
+			<div
+				class="pane-scroll"
+				class:hw-flush={activeTab === 'hardware' || activeTab === 'diff'}
+				role="region"
+				aria-label="Evidence viewer"
+				onmouseup={handleSelection}
+			>
+				{#if hwMounted && ship.kind === 'hardware'}
+					{@const activeDrc = liveDrcReport ?? ship.drcReport}
+					{@const activeErc = liveErcReport ?? ship.ercReport}
+					{@const drcCount = (activeDrc?.errors ?? 0) + (activeDrc?.warnings ?? 0)}
+					{@const ercCount = (activeErc?.errors ?? 0) + (activeErc?.warnings ?? 0)}
+					{@const hwIssues = drcCount + ercCount}
+					<div class="hw-keepalive" hidden={activeTab !== 'hardware'}>
+						<div class="hw-stack is-viewer">
+							<HardwarePreviewSlot
+								cadFiles={ship.cadFiles}
+								pcbFiles={ship.pcbFiles}
+								repoUrl={ship.repoUrl}
+								repoCommitSha={ship.repoCommitSha}
+								pane={hwSubTab}
+								collapseSignal={hwCollapseSignal}
+								openSignal={hwOpenSignal}
+								focusRequest={hwFocusRequest}
+								onTextSelect={handleExternalSelection}
+								onLiveChecks={(drc, erc) => {
+									liveDrcReport = drc;
+									liveErcReport = erc;
+								}}
+								onSidebarChange={(open) => {
+									hwLeftOpen = open;
+									if (open && sideTab !== null) {
+										hwRestoreRightTab = sideTab;
+										hwRestoreLeftOnClose = false;
+										sideTab = null;
+									} else if (!open && hwRestoreRightTab !== null && sideTab === null) {
+										const restore = hwRestoreRightTab;
+										hwRestoreRightTab = null;
+										sideTab = restore;
+									}
+								}}
+							>
+								{#snippet headerLeft()}
+									<PillSwitcher
+										ariaLabel="Hardware view"
+										options={[
+											{ id: 'viewer', label: 'Files & CAD' },
+											{
+												id: 'checks',
+												label: hwIssues > 0 ? `DRC & ERC (${hwIssues})` : 'DRC & ERC'
+											}
+										]}
+										bind:value={hwSubTab}
+									/>
+								{/snippet}
+								{#snippet checks()}
+									<div class="two-col">
+										<DrcReportViewer
+											title="DRC Report"
+											report={activeDrc}
+											onSelectViolation={locateHardwareViolation}
+										/>
+										<DrcReportViewer
+											title="ERC Report"
+											report={activeErc}
+											onSelectViolation={locateHardwareViolation}
+										/>
+									</div>
+								{/snippet}
+							</HardwarePreviewSlot>
+						</div>
+					</div>
+				{/if}
+
+				{#if activeTab !== 'hardware'}
 					{#key `${activeId}-${activeTab}`}
 						<div class={tabDir === 'right' ? 't-dir-right' : 't-dir-left'}>
 							{#if activeTab === 'overview'}
@@ -1552,27 +1968,31 @@
 										{#if overviewSubTab === 'journal'}
 											{#if ship.journalEntries && ship.journalEntries.length > 0}
 												<div class="je-timeline t-fade">
-													{#each sortedJournalEntries as entry (entry.id)}
-														{@const cut = journalDeflates[entry.id] ?? 0}
-														{@const kept = Math.max(0, entry.hours - cut)}
-														{@const lapses = entry.lapseLinks ?? []}
-														<article class="je-item">
+													{#each groupedJournalEntries as group, gi (group.key)}
+														<div class="je-group-head">
 															<div class="je-rail" aria-hidden="true">
-																<span class="je-line top"></span>
+																<span class="je-line top" class:is-hidden={gi === 0}></span>
 																<span class="je-node">
 																	<GitCommit size={13} weight="bold" />
 																</span>
 																<span class="je-line bottom"></span>
 															</div>
+															<h3 class="je-group-date">{group.label}</h3>
+														</div>
+														{#each group.entries as entry (entry.id)}
+															{@const cut = journalDeflates[entry.id] ?? 0}
+															{@const kept = Math.max(0, entry.hours - cut)}
+															{@const lapses = entry.lapseLinks ?? []}
+															<article class="je-item">
+																<div class="je-rail" aria-hidden="true">
+																	<span class="je-line fill"></span>
+																</div>
 
-															<div class="je-card">
-																<header class="je-head">
-																	<div class="je-title-wrap">
-																		<span class="je-title">{entry.title}</span>
-																		{#if entry.loggedAt}
-																			<span class="je-date">{formatJournalDate(entry.loggedAt)}</span>
-																		{/if}
-																	</div>
+																<div class="je-card">
+																	<header class="je-head">
+																		<div class="je-title-wrap">
+																			<span class="je-title">{entry.title}</span>
+																		</div>
 
 																	<div class="je-actions">
 																		{#if lapses.length === 1}
@@ -1655,10 +2075,12 @@
 																		emojis={slackEmojis}
 																		resolveEmojis={resolveSlackEmojis}
 																		bare
+																		onImageClick={openCoverModal}
 																	/>
 																</div>
 															</div>
 														</article>
+														{/each}
 													{/each}
 												</div>
 											{:else}
@@ -1669,6 +2091,7 @@
 														emptyLabel="No journal notes."
 														emojis={slackEmojis}
 														resolveEmojis={resolveSlackEmojis}
+														onImageClick={openCoverModal}
 													/>
 												</section>
 											{/if}
@@ -1680,6 +2103,8 @@
 													emptyLabel="No README snapshot."
 													emojis={slackEmojis}
 													resolveEmojis={resolveSlackEmojis}
+													allowHtml
+													onImageClick={openCoverModal}
 												/>
 											</section>
 										{/if}
@@ -1697,10 +2122,18 @@
 									{/if}
 								</div>
 							{:else if activeTab === 'diff'}
+								{@const repoMatch = ship.repoUrl?.match(/github\.com\/([^/]+\/[^/]+?)(?:\.git|\/|$)/i)}
 								<DiffViewer
-									files={ship.diffSinceLastShip}
-									fromSha={ship.previousShipCommitSha}
-									toSha={ship.repoCommitSha}
+									files={liveDiffFiles ?? ship.diffSinceLastShip}
+									fromSha={liveDiffFrom ?? ship.previousShipCommitSha}
+									toSha={liveDiffTo ?? ship.repoCommitSha}
+									commits={liveDiffCommits}
+									loading={liveDiffLoading}
+									error={liveDiffError}
+									repoUrl={ship.repoUrl}
+									onCompareChange={repoMatch
+										? (baseSha, headSha) => void loadGitHubCompare(repoMatch[1], baseSha, headSha)
+										: undefined}
 								/>
 							{:else if activeTab === 'code'}
 								<div class="code-split">
@@ -1718,16 +2151,13 @@
 										<CodeViewer file={selectedFile} />
 									</div>
 								</div>
-							{:else if activeTab === 'hardware'}
-								<div class="stack">
-									<HardwarePreviewSlot cadFiles={ship.cadFiles} pcbFiles={ship.pcbFiles} />
-									<div class="two-col">
-										<DrcReportViewer title="DRC Report" report={ship.drcReport} />
-										<DrcReportViewer title="ERC Report" report={ship.ercReport} />
-									</div>
-								</div>
 							{:else if activeTab === 'bom'}
-								<BomTable items={ship.bom} declaredTotal={ship.bomTotalDeclared} />
+								<BomTable
+									items={ship.bom}
+									declaredTotal={ship.bomTotalDeclared}
+									rawCsv={liveBomCsv}
+									sourceUrl={liveBomUrl}
+								/>
 							{:else if activeTab === 'history'}
 								<section class="tray">
 									<header class="tray-head">
@@ -1741,9 +2171,23 @@
 											{#each pastProjects as p (p.id)}
 												<div class="past-row">
 													<div class="past-top">
-														<strong>{p.name}</strong>
-														<span class="chip">{p.kind}</span>
+														{#if p.repoUrl}
+															<a class="past-link" href={p.repoUrl} target="_blank" rel="noreferrer noopener">
+																<strong>{p.name}</strong>
+																<ArrowSquareOut size={12} weight="regular" />
+															</a>
+														{:else}
+															<strong>{p.name}</strong>
+														{/if}
+														{#if p.program}
+															<span class="chip">{p.program}</span>
+														{:else}
+															<span class="chip">{p.kind}</span>
+														{/if}
 														<span class="badge ok">{p.lastStatus.replaceAll('_', ' ')}</span>
+														{#if p.lastReviewedAt}
+															<span class="past-date">{formatJournalDate(p.lastReviewedAt)}</span>
+														{/if}
 														<span class="num hours-end">{formatHours(p.totalHoursApproved)}</span>
 													</div>
 													{#if p.reviewerNote}<p class="past-note">{p.reviewerNote}</p>{/if}
@@ -1755,12 +2199,13 @@
 							{/if}
 						</div>
 					{/key}
+				{/if}
 				</div>
 			{/if}
 		</main>
 
 		<!-- Right-edge slide-out drawer seamlessly molded into the unified outer window shell -->
-		<div class="drawer-dock" class:open={effectiveDrawerW > 0} class:is-dragging={dragging}>
+		<div class="drawer-dock" class:open={sideTab !== null || (dragOffsetX !== null && dragOffsetX > CLOSED_RAIL_W)} class:is-dragging={dragging}>
 			<aside class="side-drawer">
 				<!-- Invisible full-height edge drag handle (snappy open/close) -->
 				<!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -2201,11 +2646,45 @@
 
 											<div class="decision-inner decision-footer" class:has-overflow={fieldsOverflowBottom}>
 												<div class="hrs-row">
-													<label class="icon-inline" for="urtk-deflate">
+													<span class="icon-inline">
 														<MinusCircle size={14} weight="regular" />
 														<span>Deflate hours</span>
-													</label>
-													<input id="urtk-deflate" class="num" type="number" step="0.5" min="0" max={rawTotal || undefined} bind:value={deflateHours} placeholder="0" />
+													</span>
+													{#if editingDeflatePill}
+														<div class="je-hours-pill editing num" class:cut={hoursDeflated > 0}>
+															<Clock size={12} weight="regular" />
+															<input
+																class="je-inline-input"
+																type="text"
+																inputmode="decimal"
+																aria-label="Deflate hours"
+																placeholder="00h 00m"
+																bind:value={deflatePillInput}
+																use:focusAndSelect
+																onblur={applyDeflatePill}
+																onkeydown={(e) => {
+																	if (e.key === 'Enter') {
+																		e.preventDefault();
+																		applyDeflatePill();
+																	} else if (e.key === 'Escape') {
+																		e.preventDefault();
+																		editingDeflatePill = false;
+																	}
+																}}
+															/>
+														</div>
+													{:else}
+														<button
+															type="button"
+															class="je-hours-pill num"
+															class:cut={hoursDeflated > 0}
+															onclick={openDeflatePill}
+															title="Click to deflate hours (e.g. 1h 30m or 1.5)"
+														>
+															<Clock size={12} weight="regular" />
+															<span>{formatHoursPadded(hoursDeflated)}</span>
+														</button>
+													{/if}
 												</div>
 												<div class="action-stack">
 													<div class="action-row">
@@ -2590,7 +3069,7 @@
 			role="dialog"
 			tabindex="-1"
 			aria-modal="true"
-			aria-label="{ship.projectName} cover image"
+			aria-label={coverModalAlt || `${ship.projectName} image preview`}
 			use:coverWheel
 			onpointerdown={handleCoverPointerDown}
 			onpointermove={handleCoverPointerMove}
@@ -2601,7 +3080,7 @@
 		>
 			<img
 				src={coverModalUrl}
-				alt="{ship.projectName} cover"
+				alt={coverModalAlt || `${ship.projectName} preview`}
 				draggable="false"
 				style="transform: translate({coverPanX}px, {coverPanY}px) scale({coverZoom});"
 			/>
@@ -2667,6 +3146,68 @@
 	}
 	.ab-left {
 		justify-self: start;
+		min-width: 0;
+	}
+	.ab-project {
+		display: inline-flex;
+		align-items: center;
+		gap: 8px;
+		min-width: 0;
+		max-width: 260px;
+		padding: 3px 8px 3px 3px;
+		border: 1px solid transparent;
+		border-radius: 8px;
+		background: transparent;
+		color: inherit;
+		cursor: pointer;
+		text-align: left;
+		transition: background 140ms ease, border-color 140ms ease;
+		animation: abProjIn 180ms cubic-bezier(0.22, 1, 0.36, 1);
+	}
+	.ab-project:hover {
+		background: var(--bg-soft);
+		border-color: var(--line);
+	}
+	.ab-project-cover {
+		width: 44px;
+		height: 28px;
+		border-radius: 5px;
+		object-fit: cover;
+		flex: 0 0 auto;
+		border: 1px solid var(--line);
+		background: var(--bg-soft);
+	}
+	.ab-project-text {
+		display: flex;
+		flex-direction: column;
+		min-width: 0;
+		line-height: 1.15;
+		gap: 1px;
+	}
+	.ab-project-title {
+		font-size: 12.5px;
+		font-weight: 600;
+		color: var(--ink);
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+	.ab-project-maker {
+		font-size: 11px;
+		color: var(--ink-muted);
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+	@keyframes abProjIn {
+		from {
+			opacity: 0;
+			transform: translateX(-6px);
+		}
+		to {
+			opacity: 1;
+			transform: translateX(0);
+		}
 	}
 	.ab-center {
 		justify-self: center;
@@ -2892,15 +3433,19 @@
 		display: flex;
 		flex-direction: column;
 		min-height: 0;
-		margin-right: var(--drawer-w, 8px);
+		margin-right: 8px;
 		padding: 0;
 		background: var(--color-bg);
 		border: 1px solid var(--color-frame-border);
 		border-radius: 14px;
 		overflow: hidden;
-		transition: margin-right 260ms var(--ease-smooth);
+		transition: margin-right 260ms cubic-bezier(0.22, 1, 0.36, 1);
+	}
+	.workbench.drawer-open .main-col {
+		margin-right: 372px;
 	}
 	.workbench.is-dragging .main-col {
+		margin-right: var(--drawer-w, 8px);
 		transition: none;
 		user-select: none;
 	}
@@ -2912,12 +3457,16 @@
 		right: 0;
 		bottom: 8px;
 		width: 372px;
-		transform: translateX(var(--drawer-tx, 0px));
-		transition: transform 260ms var(--ease-smooth);
+		transform: translateX(364px);
+		transition: transform 260ms cubic-bezier(0.22, 1, 0.36, 1);
 		z-index: 25;
 		pointer-events: none;
 	}
+	.drawer-dock.open {
+		transform: translateX(0px);
+	}
 	.drawer-dock.is-dragging {
+		transform: translateX(var(--drawer-tx, 0px));
 		transition: none;
 		user-select: none;
 	}
@@ -2949,7 +3498,7 @@
 		display: flex;
 		flex-direction: column;
 		min-height: 0;
-		transition: opacity 160ms var(--ease-smooth);
+		transition: opacity 240ms cubic-bezier(0.22, 1, 0.36, 1);
 	}
 	.drawer-content.is-closed {
 		opacity: 0;
@@ -3748,6 +4297,7 @@
 		touch-action: none;
 		max-width: 100%;
 		overflow-x: auto;
+		overflow-y: hidden;
 		scrollbar-width: none;
 		pointer-events: auto;
 	}
@@ -3843,6 +4393,39 @@
 		display: flex;
 		flex-direction: column;
 	}
+	.je-group-head {
+		display: grid;
+		grid-template-columns: 26px minmax(0, 1fr);
+		gap: 10px;
+		align-items: center;
+	}
+	.je-group-head .je-rail {
+		align-self: stretch;
+	}
+	.je-group-head:not(:first-child) .je-line.top {
+		height: 24px;
+	}
+	.je-group-head:not(:first-child) .je-group-date {
+		padding-top: 16px;
+	}
+	.je-group-date {
+		margin: 0;
+		font-size: 15.5px;
+		font-weight: 700;
+		letter-spacing: -0.015em;
+		color: var(--color-fg);
+		padding: 6px 0 8px;
+	}
+	.je-line {
+		width: 1.5px;
+		background: var(--color-frame-border);
+	}
+	.je-line.is-hidden {
+		visibility: hidden;
+	}
+	.je-line.fill {
+		flex: 1;
+	}
 	.je-item {
 		display: grid;
 		grid-template-columns: 26px minmax(0, 1fr);
@@ -3862,15 +4445,9 @@
 	.je-line.top {
 		height: 16px;
 	}
-	.je-item:first-child .je-line.top {
-		background: transparent;
-	}
 	.je-line.bottom {
 		flex: 1;
 		min-height: 14px;
-	}
-	.je-item:last-child .je-line.bottom {
-		background: transparent;
 	}
 	.je-node {
 		width: 22px;
@@ -4233,6 +4810,20 @@
 		font-size: 12.5px;
 		color: var(--color-fg-muted);
 	}
+	.past-link {
+		display: inline-flex;
+		align-items: center;
+		gap: 4px;
+		color: var(--color-fg);
+		text-decoration: none;
+	}
+	.past-link:hover strong {
+		text-decoration: underline;
+	}
+	.past-date {
+		font-size: 11px;
+		color: var(--color-fg-faint);
+	}
 
 	/* Decision rail internals */
 	.rail-inner {
@@ -4409,7 +5000,7 @@
 		margin-bottom: -2px;
 	}
 	.field-lbl :global(svg),
-	.hrs-row label :global(svg) {
+	.hrs-row > .icon-inline :global(svg) {
 		color: var(--color-fg-muted);
 		flex-shrink: 0;
 	}
@@ -4447,14 +5038,29 @@
 		font-size: 12.5px;
 		color: var(--color-fg-muted);
 	}
-	.hrs-row label {
+	.hrs-row > .icon-inline {
 		white-space: nowrap;
 	}
-	.decision-inner .hrs-row input {
-		width: 78px;
-		height: 28px;
-		padding: 4px 8px;
-		text-align: right;
+	.decision-inner .hrs-row .je-inline-input {
+		width: 60px;
+		height: auto;
+		padding: 0;
+		margin: 0;
+		border: none;
+		border-radius: 0;
+		background: transparent;
+		box-shadow: none;
+		outline: none;
+		text-align: left;
+		font-size: 12px;
+		font-weight: 600;
+		line-height: 1.2;
+		color: inherit;
+	}
+	.decision-inner .hrs-row .je-inline-input:focus {
+		border: none;
+		box-shadow: none;
+		outline: none;
 	}
 	.sub-lbl {
 		font-family: var(--font-sans);
@@ -5067,6 +5673,50 @@
 		color: var(--color-warn-text);
 	}
 
+	.pane-scroll.hw-flush {
+		display: flex;
+		flex-direction: column;
+		padding: 0;
+		overflow: hidden;
+	}
+	.pane-scroll.hw-flush > div {
+		flex: 1;
+		min-height: 0;
+		display: flex;
+		flex-direction: column;
+	}
+	.hw-keepalive {
+		flex: 1;
+		min-height: 0;
+		display: flex;
+		flex-direction: column;
+	}
+	.hw-keepalive[hidden] {
+		display: none !important;
+	}
+	.hw-stack {
+		display: flex;
+		flex-direction: column;
+		gap: 12px;
+	}
+	.hw-stack.is-viewer {
+		flex: 1;
+		min-height: 0;
+		gap: 0;
+	}
+	.hw-checks-head {
+		display: flex;
+		align-items: center;
+	}
+	.hw-pane-keep {
+		flex: 1;
+		min-height: 0;
+		display: flex;
+		flex-direction: column;
+	}
+	.hw-pane-keep.is-hidden {
+		display: none;
+	}
 	/* Cover image lightbox modal with scroll/pinch zoom + drag pan */
 	.lightbox-backdrop {
 		position: fixed;
@@ -5103,11 +5753,15 @@
 		border-color: rgba(255, 255, 255, 0.42);
 	}
 	.lightbox-stage {
-		width: calc(100vw - 96px);
+		position: relative;
+		width: min(1080px, calc(100vw - 96px));
 		height: calc(100vh - 156px);
-		max-width: 1080px;
-		display: grid;
-		place-items: center;
+		height: calc(100dvh - 156px);
+		min-width: 0;
+		min-height: 0;
+		display: flex;
+		align-items: center;
+		justify-content: center;
 		overflow: visible;
 		touch-action: none;
 		user-select: none;
@@ -5120,11 +5774,15 @@
 		cursor: grabbing;
 	}
 	.lightbox-stage img {
-		width: 100%;
-		height: 100%;
+		max-width: min(1080px, calc(100vw - 96px));
+		max-height: calc(100vh - 156px);
+		max-height: calc(100dvh - 156px);
+		width: auto;
+		height: auto;
 		object-fit: contain;
 		border-radius: 14px;
 		display: block;
+		flex: 0 0 auto;
 		transform-origin: center center;
 		transition: transform 180ms var(--ease-out);
 		will-change: transform;

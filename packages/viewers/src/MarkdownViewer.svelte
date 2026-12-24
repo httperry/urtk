@@ -20,13 +20,17 @@
 		emptyLabel = 'No content provided.',
 		emojis = {},
 		resolveEmojis,
-		bare = false
+		bare = false,
+		allowHtml = false,
+		onImageClick
 	}: {
 		markdown?: string;
 		emptyLabel?: string;
 		emojis?: SlackEmojiMap;
 		resolveEmojis?: (names: string[]) => Promise<SlackEmojiMap>;
 		bare?: boolean;
+		allowHtml?: boolean;
+		onImageClick?: (src: string, alt: string) => void;
 	} = $props();
 
 	let proseEl = $state<HTMLDivElement | null>(null);
@@ -58,7 +62,7 @@
 		return markdown.trim()
 			? renderMarkdown(markdown, {
 					emojis: mergedEmojis,
-					allowHtml: false,
+					allowHtml,
 					breaks: false
 				})
 			: '';
@@ -116,24 +120,47 @@
 		};
 	});
 
-	// Delegate copy-code button clicks
+	// Delegate copy-code button and image clicks
 	$effect(() => {
 		const root = proseEl;
 		if (!root) return;
 		const onClick = async (e: MouseEvent) => {
 			const target = e.target instanceof Element ? e.target : null;
 			const btn = target?.closest<HTMLButtonElement>('.md-code-copy');
-			if (!btn || !root.contains(btn)) return;
-			const raw = btn.closest('.md-code')?.querySelector('pre code')?.textContent ?? '';
-			try {
-				await navigator.clipboard.writeText(raw);
-			} catch {}
-			btn.dataset.copied = 'true';
-			btn.title = 'Copied!';
-			setTimeout(() => {
-				delete btn.dataset.copied;
-				btn.title = 'Copy code';
-			}, 1400);
+			if (btn && root.contains(btn)) {
+				const raw = btn.closest('.md-code')?.querySelector('pre code')?.textContent ?? '';
+				try {
+					await navigator.clipboard.writeText(raw);
+				} catch {}
+				btn.dataset.copied = 'true';
+				btn.title = 'Copied!';
+				setTimeout(() => {
+					delete btn.dataset.copied;
+					btn.title = 'Copy code';
+				}, 1400);
+				return;
+			}
+
+			if (!onImageClick) return;
+			const img = target?.closest<HTMLImageElement>('img');
+			if (!img || !root.contains(img)) return;
+			if (img.classList.contains('md-emoji')) return;
+			const src = img.currentSrc || img.src;
+			if (!src || src.includes('img.shields.io')) return;
+
+			const link = img.closest<HTMLAnchorElement>('a');
+			if (link && root.contains(link)) {
+				const href = link.getAttribute('href') ?? '';
+				const pointsToSameImage =
+					href === src ||
+					href === img.getAttribute('src') ||
+					/\.(png|jpe?g|gif|webp|avif|svg)(\?.*)?$/i.test(href);
+				if (!pointsToSameImage) return;
+				e.preventDefault();
+			}
+
+			e.stopPropagation();
+			onImageClick(src, img.alt || '');
 		};
 		root.addEventListener('click', onClick);
 		return () => root.removeEventListener('click', onClick);
@@ -144,14 +171,26 @@
 	{#if !markdown.trim()}
 		<div class="empty-bare">{emptyLabel}</div>
 	{:else}
-		<div bind:this={proseEl} class="md-prose">{@html html}</div>
+		<div
+			bind:this={proseEl}
+			class="md-prose"
+			data-clickable-images={onImageClick ? 'true' : undefined}
+		>
+			{@html html}
+		</div>
 	{/if}
 {:else}
 	<div class="inner">
 		{#if !markdown.trim()}
 			<div class="empty">{emptyLabel}</div>
 		{:else}
-			<div bind:this={proseEl} class="md-prose md-pad">{@html html}</div>
+			<div
+				bind:this={proseEl}
+				class="md-prose md-pad"
+				data-clickable-images={onImageClick ? 'true' : undefined}
+			>
+				{@html html}
+			</div>
 		{/if}
 	</div>
 {/if}

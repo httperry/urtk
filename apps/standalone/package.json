@@ -11,10 +11,11 @@
 		"check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json"
 	},
 	"dependencies": {
+		"@urtk/sandbox": "workspace:*",
 		"@urtk/types": "workspace:*",
 		"@urtk/viewers": "workspace:*",
 		"@urtk/workspace": "workspace:*",
-		"@urtk/sandbox": "workspace:*"
+		"playwright-core": "^1.66.1"
 	},
 	"devDependencies": {
 		"@sveltejs/adapter-auto": "^6.0.0",

@@ -128,8 +128,28 @@ export interface PastProject {
 	lastStatus: DecisionOutcome | 'pending';
 	totalHoursApproved: number;
 	repoUrl?: string;
+	demoUrl?: string;
+	screenshotUrl?: string;
+	program?: string;
+	source?: string;
 	lastReviewedAt?: string;
 	reviewerNote?: string;
+}
+
+export interface MakerQuery {
+	makerId?: string;
+	githubUsername?: string;
+	slackId?: string;
+	email?: string;
+	name?: string;
+	excludeRepoUrl?: string;
+	limit?: number;
+}
+
+export interface PastProjectsProvider {
+	id: string;
+	label: string;
+	search(maker: MakerQuery): Promise<PastProject[]>;
 }
 
 export interface HoursSegment {
@@ -193,6 +213,15 @@ export interface JournalEntryItem {
 
 export type SlackEmojiMap = Readonly<Record<string, string>>;
 
+export interface HardwarePreviewAsset {
+	id: string;
+	category: 'render' | 'pcb' | 'schematic' | 'gerber';
+	label: string;
+	path: string;
+	url: string;
+	rawUrl?: string;
+}
+
 export interface ShipSnapshot {
 	id: string;
 	shipNumber: number;
@@ -248,6 +277,7 @@ export interface ShipSnapshot {
 	};
 	cadFiles?: string[];
 	pcbFiles?: string[];
+	hardwarePreviews?: HardwarePreviewAsset[];
 	initialChecks?: CheckState[];
 	pastReviews?: PastReviewEntry[];
 }

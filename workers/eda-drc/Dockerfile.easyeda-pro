@@ -1,0 +1,45 @@
+FROM debian:bookworm-slim
+
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      ca-certificates \
+      libasound2 \
+      libatk-bridge2.0-0 \
+      libatk1.0-0 \
+      libcups2 \
+      libdrm2 \
+      libgbm1 \
+      libgtk-3-0 \
+      libnspr4 \
+      libnss3 \
+      libxcomposite1 \
+      libxdamage1 \
+      libxfixes3 \
+      libxkbcommon0 \
+      libxrandr2 \
+      nodejs \
+      unzip \
+      xvfb \
+    && rm -rf /var/lib/apt/lists/*
+
+# Place the official EasyEDA Pro Linux .deb (v4.1.70+) in ./vendor/ and pass EASYEDA_PRO_DEB
+ARG EASYEDA_PRO_DEB=""
+COPY vendor/ /tmp/vendor/
+RUN if [ -n "$EASYEDA_PRO_DEB" ] && [ -f "/tmp/vendor/$EASYEDA_PRO_DEB" ]; then \
+      apt-get update && apt-get install -y "/tmp/vendor/$EASYEDA_PRO_DEB" \
+      && rm -rf /var/lib/apt/lists/*; \
+    fi && rm -rf /tmp/vendor
+
+WORKDIR /app
+COPY worker-base.mjs easyeda-server.mjs /app/
+
+RUN useradd --create-home --shell /bin/false worker && chown -R worker:worker /app
+USER worker
+
+ENV PORT=8080 \
+    JOB_TIMEOUT_MS=120000 \
+    TMPDIR=/tmp \
+    DISPLAY=:99
+
+EXPOSE 8080
+CMD ["xvfb-run", "--auto-servernum", "--server-args=-screen 0 1280x720x24", "node", "/app/easyeda-server.mjs"]

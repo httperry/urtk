@@ -1,190 +1,644 @@
 <script lang="ts">
-	import Cube from 'phosphor-svelte/lib/Cube';
-	import Circuitry from 'phosphor-svelte/lib/Circuitry';
+	import type { Snippet } from 'svelte';
+	import type { HardwarePreviewAsset } from '@urtk/types';
+	import ArrowSquareOut from 'phosphor-svelte/lib/ArrowSquareOut';
+	import ArrowsOutSimple from 'phosphor-svelte/lib/ArrowsOutSimple';
+	import Code from 'phosphor-svelte/lib/Code';
+
+	interface HwBridgeState {
+		name: string;
+		dir: string;
+		path: string;
+		fileCount: number;
+		external: string | null;
+		site: string;
+		canRaw: boolean;
+		raw: boolean;
+		sidebar: boolean;
+		fullscreen: boolean;
+	}
 
 	let {
 		cadFiles = [],
-		pcbFiles = []
+		pcbFiles = [],
+		previews: _previews = [],
+		repoUrl = '',
+		repoCommitSha: _repoCommitSha = '',
+		pane = 'viewer',
+		headerLeft,
+		checks,
+		onSidebarChange,
+		onTextSelect,
+		collapseSignal = 0,
+		openSignal = 0,
+		focusRequest = null,
+		onLiveChecks
 	}: {
 		cadFiles?: string[];
 		pcbFiles?: string[];
+		previews?: HardwarePreviewAsset[];
+		repoUrl?: string;
+		repoCommitSha?: string;
+		pane?: 'viewer' | 'checks';
+		headerLeft?: Snippet;
+		checks?: Snippet;
+		onSidebarChange?: (open: boolean) => void;
+		onTextSelect?: (
+			text: string,
+			rect: { left: number; top: number; width: number; height: number } | null
+		) => void;
+		collapseSignal?: number;
+		openSignal?: number;
+		focusRequest?: {
+			id: number;
+			xMm: number;
+			yMm: number;
+			layer?: string;
+			path?: string;
+			label: string;
+			severity: 'error' | 'warning' | 'info';
+		} | null;
+		onLiveChecks?: (
+			drc: {
+				tool: string;
+				passed: boolean;
+				errors: number;
+				warnings: number;
+				violations: { severity: 'error' | 'warning' | 'info'; code: string; message: string; location?: string }[];
+			},
+			erc: {
+				tool: string;
+				passed: boolean;
+				errors: number;
+				warnings: number;
+				violations: { severity: 'error' | 'warning' | 'info'; code: string; message: string; location?: string }[];
+			}
+		) => void;
 	} = $props();
+
+	let iframeEl = $state<HTMLIFrameElement | null>(null);
+	let loaded = $state(false);
+	let initialTheme = $state<'dark' | 'light'>('dark');
+	let bridge = $state<HwBridgeState>({
+		name: '',
+		dir: '',
+		path: '',
+		fileCount: 0,
+		external: null,
+		site: 'GitHub',
+		canRaw: false,
+		raw: false,
+		sidebar: false,
+		fullscreen: false
+	});
+
+	const repoSlug = $derived.by(() => {
+		if (!repoUrl) return null;
+		const gh = repoUrl.match(/github\.com\/([^/]+)\/([^/#?]+)/i);
+		if (gh) return `${gh[1]}/${gh[2].replace(/\.git$/i, '')}`;
+		const gl = repoUrl.match(/gitlab\.com\/(.+?)(?:\.git)?(?:[#?]|$)/i);
+		if (gl) return `gitlab.com/${gl[1].replace(/\/$/, '')}`;
+		const cb = repoUrl.match(/codeberg\.org\/([^/]+)\/([^/#?]+)/i);
+		if (cb) return `codeberg.org/${cb[1]}/${cb[2].replace(/\.git$/i, '')}`;
+		return null;
+	});
+
+	const engineUrl = $derived.by(() => {
+		if (!repoSlug) return null;
+		const host = typeof window !== 'undefined' ? window.location.hostname : 'localhost';
+		return `http://${host}:5176/${repoSlug}?embed=1&theme=${initialTheme}`;
+	});
+
+	function currentTheme(): 'dark' | 'light' {
+		if (typeof document === 'undefined') return 'dark';
+		return document.documentElement.dataset.theme === 'light' ? 'light' : 'dark';
+	}
+
+	function syncTheme() {
+		const theme = currentTheme();
+		if (iframeEl?.contentWindow) {
+			iframeEl.contentWindow.postMessage({ type: 'urtk-theme', theme }, '*');
+		}
+	}
+
+	function sendCmd(cmd: 'toggleRaw' | 'fullscreen' | 'setSidebar', value?: boolean) {
+		iframeEl?.contentWindow?.postMessage({ type: 'urtk-hw-cmd', cmd, value }, '*');
+	}
+
+	let prevCollapse = 0;
+	$effect(() => {
+		if (collapseSignal !== prevCollapse) {
+			prevCollapse = collapseSignal;
+			if (bridge.sidebar) sendCmd('setSidebar', false);
+		}
+	});
+
+	let prevOpen = 0;
+	$effect(() => {
+		if (openSignal !== prevOpen) {
+			prevOpen = openSignal;
+			if (!bridge.sidebar) sendCmd('setSidebar', true);
+		}
+	});
+
+	let prevFocusId = 0;
+	$effect(() => {
+		const req = focusRequest;
+		if (!req || req.id === prevFocusId) return;
+		prevFocusId = req.id;
+		const post = () => {
+			if (req.path && !req.xMm && !req.yMm) {
+				iframeEl?.contentWindow?.postMessage({ type: 'urtk-hw-cmd', cmd: 'openFile', path: req.path }, '*');
+				return;
+			}
+			iframeEl?.contentWindow?.postMessage(
+				{
+					type: 'urtk-hw-cmd',
+					cmd: 'focusPoint',
+					xMm: req.xMm,
+					yMm: req.yMm,
+					layer: req.layer ?? '',
+					path: req.path ?? '',
+					label: req.label,
+					severity: req.severity
+				},
+				'*'
+			);
+		};
+		// Wait briefly for the viewer canvas to become visible after switching from DRC & ERC
+		setTimeout(post, 40);
+	});
+
+	$effect(() => {
+		initialTheme = currentTheme();
+		if (typeof document === 'undefined') return;
+		const obs = new MutationObserver(() => syncTheme());
+		obs.observe(document.documentElement, {
+			attributes: true,
+			attributeFilter: ['data-theme']
+		});
+		const onMsg = (e: MessageEvent) => {
+			if (!e.data) return;
+			if (e.data.type === 'urtk-hw-selection') {
+				const text = typeof e.data.text === 'string' ? e.data.text : '';
+				if (!text || !e.data.rect || !iframeEl) {
+					onTextSelect?.('', null);
+					return;
+				}
+				const box = iframeEl.getBoundingClientRect();
+				onTextSelect?.(text, {
+					left: box.left + Number(e.data.rect.left ?? 0),
+					top: box.top + Number(e.data.rect.top ?? 0),
+					width: Number(e.data.rect.width ?? 0),
+					height: Number(e.data.rect.height ?? 0)
+				});
+				return;
+			}
+			if (e.data.type !== 'urtk-hw-state') return;
+			const nextSidebar = Boolean(e.data.sidebar);
+			const changed = nextSidebar !== bridge.sidebar;
+			bridge = {
+				name: e.data.name ?? '',
+				dir: e.data.dir ?? '',
+				path: e.data.path ?? '',
+				fileCount: Number(e.data.fileCount ?? 0),
+				external: e.data.external ?? null,
+				site: e.data.site ?? 'GitHub',
+				canRaw: Boolean(e.data.canRaw),
+				raw: Boolean(e.data.raw),
+				sidebar: nextSidebar,
+				fullscreen: Boolean(e.data.fullscreen)
+			};
+			if (changed) onSidebarChange?.(nextSidebar);
+		};
+		window.addEventListener('message', onMsg);
+		return () => {
+			obs.disconnect();
+			window.removeEventListener('message', onMsg);
+		};
+	});
+
+	// Inspect live repo tree from FART API and produce real EDA checks (no fake kicad-cli placeholders)
+	$effect(() => {
+		if (!repoSlug || !onLiveChecks) return;
+		const host = typeof window !== 'undefined' ? window.location.hostname : 'localhost';
+		let cancelled = false;
+		fetch(`http://${host}:5176/api/repos/${repoSlug}`)
+			.then((r) => (r.ok ? r.json() : null))
+			.then((data: { files?: { path: string; size?: number }[] } | null) => {
+				if (cancelled || !data?.files) return;
+				const files = data.files;
+				const extOf = (p: string) => p.split('.').pop()?.toLowerCase() ?? '';
+				const epro = files.filter((f) => ['epro', 'epro2'].includes(extOf(f.path)));
+				const kicadPcb = files.filter((f) => extOf(f.path) === 'kicad_pcb');
+				const kicadSch = files.filter((f) => extOf(f.path) === 'kicad_sch');
+				const altiumPcb = files.filter((f) => extOf(f.path) === 'pcbdoc');
+				const altiumSch = files.filter((f) => extOf(f.path) === 'schdoc');
+				const eagleBrd = files.filter((f) => extOf(f.path) === 'brd');
+				const eagleSch = files.filter((f) => extOf(f.path) === 'sch');
+				const gerberZip = files.filter((f) => extOf(f.path) === 'zip' && /gerber/i.test(f.path));
+				const pnp = files.filter((f) => /pick.*place|cpl|pos/i.test(f.path) && ['csv', 'txt', 'pos'].includes(extOf(f.path)));
+				const bom = files.filter((f) => /bom/i.test(f.path) && ['csv', 'xlsx', 'xls', 'tsv'].includes(extOf(f.path)));
+				const schPdf = files.filter((f) => extOf(f.path) === 'pdf' && /sch|pwr|sata|nvme|io|hdmi|usb|eth/i.test(f.path));
+				const stepFiles = files.filter((f) => ['step', 'stp', 'stl', 'obj', '3mf', 'f3d'].includes(extOf(f.path)));
+
+				const eda =
+					epro.length > 0
+						? 'EasyEDA Pro'
+						: kicadPcb.length > 0 || kicadSch.length > 0
+							? 'KiCad'
+							: altiumPcb.length > 0 || altiumSch.length > 0
+								? 'Altium'
+								: eagleBrd.length > 0 || eagleSch.length > 0
+									? 'Eagle'
+									: 'Hardware Repo';
+
+				type V = { severity: 'error' | 'warning' | 'info'; code: string; message: string; location?: string };
+				const drcItems: V[] = [];
+				const ercItems: V[] = [];
+
+				const primaryPcb = epro[0] ?? kicadPcb[0] ?? altiumPcb[0] ?? eagleBrd[0] ?? gerberZip[0];
+				if (!primaryPcb) {
+					drcItems.push({
+						severity: 'error',
+						code: 'missing_pcb',
+						message: 'No PCB source file (.epro, .kicad_pcb, .pcbdoc, .brd) found in repository.'
+					});
+				}
+				if (gerberZip.length === 0) {
+					drcItems.push({
+						severity: 'warning',
+						code: 'missing_gerbers',
+						message: 'No Gerber manufacturing archive (.zip) detected for fabrication.'
+					});
+				}
+				if (pnp.length === 0) {
+					drcItems.push({
+						severity: 'warning',
+						code: 'missing_pnp',
+						message: 'No Pick & Place / CPL CSV file found for SMT assembly.',
+						location: primaryPcb?.path
+					});
+				}
+				if (stepFiles.length === 0) {
+					drcItems.push({
+						severity: 'info',
+						code: 'no_3d_cad',
+						message: 'No 3D CAD enclosure/assembly file (.step / .stp / .f3d) detected in repo.'
+					});
+				}
+				if (eda === 'EasyEDA Pro' || eda === 'Altium') {
+					drcItems.push({
+						severity: 'info',
+						code: 'native_drc_required',
+						message: `Live automated DRC is not running yet for ${eda}. Inspect traces, pours, and clearances visually in the viewer.`
+					});
+				}
+
+				const schCount = kicadSch.length + altiumSch.length + eagleSch.length + epro.length;
+				if (schCount === 0) {
+					ercItems.push({
+						severity: 'error',
+						code: 'missing_schematic',
+						message: 'No schematic source files detected in repository.'
+					});
+				}
+				if (bom.length === 0) {
+					ercItems.push({
+						severity: 'warning',
+						code: 'missing_bom',
+						message: 'No Bill of Materials (BOM) CSV/spreadsheet found.'
+					});
+				}
+				if (schPdf.length === 0 && kicadSch.length === 0) {
+					ercItems.push({
+						severity: 'info',
+						code: 'no_pdf_export',
+						message: 'No exported schematic PDFs found for quick offline review.'
+					});
+				}
+				if (schCount > 0 && bom.length > 0 && ercItems.length === 0) {
+					ercItems.push({
+						severity: 'info',
+						code: 'live_scan_ok',
+						message: `Detected ${altiumSch.length || kicadSch.length || epro.length} schematic file(s), ${schPdf.length} PDF export(s), and ${bom.length} BOM file(s).`
+					});
+				}
+
+				const count = (arr: V[], sev: V['severity']) => arr.filter((x) => x.severity === sev).length;
+				const drcErr = count(drcItems, 'error');
+				const drcWarn = count(drcItems, 'warning');
+				const ercErr = count(ercItems, 'error');
+				const ercWarn = count(ercItems, 'warning');
+
+				onLiveChecks(
+					{
+						tool: `${eda} · live scan`,
+						passed: drcErr === 0 && drcWarn === 0,
+						errors: drcErr,
+						warnings: drcWarn,
+						violations: drcItems
+					},
+					{
+						tool: `${eda} · live scan`,
+						passed: ercErr === 0 && ercWarn === 0,
+						errors: ercErr,
+						warnings: ercWarn,
+						violations: ercItems
+					}
+				);
+			})
+			.catch(() => {});
+		return () => {
+			cancelled = true;
+		};
+	});
+
+	$effect(() => {
+		void engineUrl;
+		loaded = false;
+	});
 </script>
 
-<div class="hw-grid">
-	<section class="tray">
-		<header class="tray-head">
-			<span class="mono-label">
-				<Cube size={14} weight="duotone" />
-				<span>3D CAD</span>
-			</span>
-			<span class="count num">{cadFiles.length} file{cadFiles.length === 1 ? '' : 's'}</span>
-		</header>
-		<div class="inner">
-			{#if cadFiles.length === 0}
-				<div class="empty">No CAD assets detected in repository.</div>
-			{:else}
-				<div class="stage">
-					<svg class="wireframe" viewBox="0 0 120 72" fill="none" aria-hidden="true">
-						<path d="M60 8L104 26V46L60 64L16 46V26L60 8Z" stroke="currentColor" stroke-width="1.25" />
-						<path d="M16 26L60 44L104 26" stroke="currentColor" stroke-width="1.25" />
-						<path d="M60 44V64" stroke="currentColor" stroke-width="1.25" />
-						<path d="M60 8V28M16 46L60 28L104 46" stroke="currentColor" stroke-width="1" stroke-dasharray="3 3" opacity="0.5" />
-					</svg>
-					<span class="stage-cap">three.js + OpenCascade GLB preview slot</span>
+<section class="hw-shell" aria-label="Hardware viewer">
+	<header class="hw-topbar" class:has-border={pane === 'checks'}>
+		<div class="hw-top-left">
+			{#if headerLeft}
+				{@render headerLeft()}
+			{/if}
+			{#if pane === 'viewer' && bridge.name}
+				<div class="hw-file-crumb" title={bridge.path}>
+					<span class="hw-fname">{bridge.name}</span>
+					{#if bridge.dir}
+						<span class="hw-fdir mono">{bridge.dir}</span>
+					{/if}
 				</div>
-				<ul class="file-list">
-					{#each cadFiles as f (f)}
-						<li>
-							<span class="ext">{f.split('.').pop()?.toUpperCase()}</span>
-							<code>{f}</code>
-						</li>
-					{/each}
-				</ul>
 			{/if}
 		</div>
-	</section>
 
-	<section class="tray">
-		<header class="tray-head">
-			<span class="mono-label">
-				<Circuitry size={14} weight="duotone" />
-				<span>PCB &amp; Schematic</span>
-			</span>
-			<span class="count num">{pcbFiles.length} file{pcbFiles.length === 1 ? '' : 's'}</span>
-		</header>
-		<div class="inner">
-			{#if pcbFiles.length === 0}
-				<div class="empty">No PCB or schematic files detected.</div>
-			{:else}
-				<div class="stage">
-					<svg class="wireframe" viewBox="0 0 120 72" fill="none" aria-hidden="true">
-						<rect x="20" y="14" width="80" height="44" rx="4" stroke="currentColor" stroke-width="1.25" />
-						<circle cx="28" cy="22" r="2.5" stroke="currentColor" stroke-width="1.2" />
-						<circle cx="92" cy="22" r="2.5" stroke="currentColor" stroke-width="1.2" />
-						<circle cx="28" cy="50" r="2.5" stroke="currentColor" stroke-width="1.2" />
-						<circle cx="92" cy="50" r="2.5" stroke="currentColor" stroke-width="1.2" />
-						<rect x="44" y="25" width="32" height="22" rx="2" stroke="currentColor" stroke-width="1.2" />
-						<path d="M28 36H44M76 36H92M60 14V25M60 47V58" stroke="currentColor" stroke-width="1.1" stroke-dasharray="2.5 2.5" opacity="0.55" />
-					</svg>
-					<span class="stage-cap">KiCanvas + @tracespace Gerber slot</span>
+		{#if pane === 'viewer' && engineUrl}
+			<div class="hw-top-right">
+				{#if bridge.canRaw}
+					<button
+						type="button"
+						class="hw-ic"
+						class:active={bridge.raw}
+						onclick={() => sendCmd('toggleRaw')}
+						aria-label={bridge.raw ? 'Show viewer' : 'Show raw file'}
+						title={bridge.raw ? 'Show viewer' : 'Show raw file'}
+					>
+						<Code size={14} weight="regular" />
+					</button>
+				{/if}
+				{#if bridge.external}
+					<a
+						class="hw-ic"
+						href={bridge.external}
+						target="_blank"
+						rel="noreferrer"
+						aria-label="Open on {bridge.site}"
+						title="Open on {bridge.site}"
+					>
+						<ArrowSquareOut size={14} weight="regular" />
+					</a>
+				{/if}
+				<button
+					type="button"
+					class="hw-ic"
+					onclick={() => sendCmd('fullscreen')}
+					aria-label="Fullscreen"
+					title="Fullscreen"
+				>
+					<ArrowsOutSimple size={14} weight="regular" />
+				</button>
+			</div>
+		{/if}
+	</header>
+
+	<div class="hw-canvas" class:is-hidden={pane !== 'viewer'}>
+		{#if engineUrl}
+			{#if !loaded}
+				<div class="hw-loading">
+					<span class="hw-dot"></span>
+					<span>Loading hardware engine for {repoSlug}…</span>
 				</div>
-				<ul class="file-list">
-					{#each pcbFiles as f (f)}
-						<li>
-							<span class="ext">{f.split('.').pop()?.toUpperCase()}</span>
-							<code>{f}</code>
-						</li>
-					{/each}
-				</ul>
 			{/if}
+			<iframe
+				bind:this={iframeEl}
+				class="hw-frame"
+				class:ready={loaded}
+				src={engineUrl}
+				title="Hardware file viewer for {repoSlug}"
+				allow="fullscreen; clipboard-write"
+				onload={() => {
+					loaded = true;
+					syncTheme();
+				}}
+			></iframe>
+		{:else}
+			<div class="hw-empty">
+				<p class="hw-empty-title">No repository connected</p>
+				<p class="hw-empty-sub">
+					{#if pcbFiles.length + cadFiles.length > 0}
+						Detected {pcbFiles.length + cadFiles.length} hardware file(s), but no GitHub, GitLab, or
+						Codeberg repository URL is attached to this ship.
+					{:else}
+						Attach a repository URL to inspect CAD, PCB, schematic, and Gerber files here.
+					{/if}
+				</p>
+			</div>
+		{/if}
+	</div>
+
+	{#if pane === 'checks' && checks}
+		<div class="hw-checks-scroll t-fade">
+			{@render checks()}
 		</div>
-	</section>
-</div>
+	{/if}
+</section>
 
 <style>
-	.hw-grid {
-		display: grid;
-		grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
-		gap: 12px;
-	}
-	.tray {
-		background: var(--color-tray);
-		border: 1px solid var(--color-border);
-		border-radius: var(--r-tray);
-		padding: 6px;
+	.hw-shell {
+		position: relative;
+		width: 100%;
+		flex: 1;
+		min-height: 0;
+		height: 100%;
 		display: flex;
 		flex-direction: column;
+		background: var(--color-surface);
+		overflow: hidden;
 	}
-	.tray-head {
+
+	/* Single persistent topbar locked at exact same pixel offset across Files & CAD / DRC & ERC */
+	.hw-topbar {
 		display: flex;
 		align-items: center;
 		justify-content: space-between;
-		padding: 6px 10px 8px;
-	}
-	.mono-label {
-		display: inline-flex;
-		align-items: center;
-		gap: 6px;
-		font-family: var(--font-mono);
-		font-size: 11px;
-		font-weight: 500;
-		color: var(--color-fg-muted);
-		letter-spacing: 0.01em;
-	}
-	.count {
-		font-size: 11px;
-		color: var(--color-fg-faint);
-	}
-	.inner {
+		gap: 12px;
+		padding: 8px 48px 8px 14px;
 		background: var(--color-surface);
-		border: 1px solid var(--color-border);
-		border-radius: var(--r-card);
-		overflow: hidden;
+		flex-shrink: 0;
+		min-width: 0;
+	}
+	.hw-topbar.has-border {
+		border-bottom: 1px solid var(--color-border);
+	}
+	.hw-top-left {
+		display: flex;
+		align-items: center;
+		gap: 12px;
+		min-width: 0;
 		flex: 1;
 	}
-	.stage {
-		height: 118px;
+	.hw-file-crumb {
 		display: flex;
-		flex-direction: column;
-		align-items: center;
-		justify-content: center;
-		gap: 8px;
-		background:
-			radial-gradient(var(--color-border-strong) 0.75px, transparent 0.75px) 0 0 / 14px 14px,
-			var(--color-code-bg);
-		border-bottom: 1px solid var(--color-border);
-		color: var(--color-fg-muted);
+		align-items: baseline;
+		gap: 7px;
+		min-width: 0;
+		overflow: hidden;
+		padding-left: 10px;
+		border-left: 1px solid var(--color-border);
 	}
-	.wireframe {
-		width: 110px;
-		height: 64px;
-		opacity: 0.65;
-	}
-	.stage-cap {
-		font-family: var(--font-mono);
-		font-size: 10.5px;
-		color: var(--color-fg-faint);
-	}
-	.file-list {
-		list-style: none;
-		margin: 0;
-		padding: 6px;
-		display: flex;
-		flex-direction: column;
-		gap: 2px;
-	}
-	.file-list li {
-		display: flex;
-		align-items: center;
-		gap: 8px;
-		padding: 6px 8px;
-		border-radius: var(--r-control);
-		font-size: 12px;
-	}
-	.file-list li:hover {
-		background: var(--color-surface-2);
-	}
-	.ext {
-		font-family: var(--font-mono);
-		font-size: 9.5px;
-		font-weight: 600;
-		padding: 2px 6px;
-		border-radius: 5px;
-		background: var(--color-surface-2);
-		color: var(--color-fg-muted);
+	.hw-fname {
+		font-family: var(--font-display);
+		font-size: 12.5px;
+		font-weight: 700;
+		color: var(--color-fg);
+		white-space: nowrap;
 		flex-shrink: 0;
 	}
-	code {
-		font-family: var(--font-mono);
-		font-size: 11.5px;
-		color: var(--color-fg-2);
+	.hw-fdir {
+		font-size: 11px;
+		color: var(--color-fg-faint);
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
 	}
-	.empty {
-		padding: 24px 14px;
+	.hw-top-right {
+		display: inline-flex;
+		align-items: center;
+		gap: 5px;
+		flex-shrink: 0;
+	}
+	.hw-ic {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		width: 28px;
+		height: 28px;
+		padding: 0;
+		border-radius: 999px;
+		border: 1px solid var(--color-border);
+		background: var(--color-tray);
+		color: var(--color-fg-2);
+		font-family: var(--font-display);
+		font-size: 12px;
+		font-weight: 700;
+		text-decoration: none;
+		cursor: pointer;
+		white-space: nowrap;
+		transition:
+			background-color 120ms var(--ease-out),
+			border-color 120ms var(--ease-out),
+			color 120ms var(--ease-out);
+	}
+	.hw-ic:hover {
+		background: var(--color-surface-2);
+		border-color: var(--color-border-strong);
+		color: var(--color-fg);
+	}
+	.hw-ic.active {
+		background: var(--color-fg);
+		border-color: var(--color-fg);
+		color: var(--color-bg);
+	}
+
+	/* Pure edge-to-edge rendered output stage */
+	.hw-canvas {
+		position: relative;
+		flex: 1;
+		min-height: 0;
+		width: 100%;
+		overflow: hidden;
+		background: var(--color-code-bg);
+	}
+	.hw-canvas.is-hidden {
+		display: none;
+	}
+	.hw-checks-scroll {
+		flex: 1;
+		min-height: 0;
+		overflow: auto;
+		padding: 18px 56px 84px 20px;
+		background: var(--color-bg);
+		scrollbar-width: none;
+	}
+	.hw-checks-scroll::-webkit-scrollbar {
+		display: none;
+	}
+	.hw-frame {
+		width: 100%;
+		height: 100%;
+		border: 0;
+		display: block;
+		background: var(--color-code-bg);
+		opacity: 0;
+		transition: opacity 180ms var(--ease-out);
+	}
+	.hw-frame.ready {
+		opacity: 1;
+	}
+
+	.hw-loading {
+		position: absolute;
+		inset: 0;
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		gap: 8px;
+		font-family: var(--font-display);
+		font-size: 12.5px;
+		font-weight: 700;
+		color: var(--color-fg-muted);
+		pointer-events: none;
+	}
+	.hw-dot {
+		width: 7px;
+		height: 7px;
+		border-radius: 999px;
+		background: var(--color-fg-muted);
+		animation: hw-pulse 1s ease-in-out infinite;
+	}
+	@keyframes hw-pulse {
+		0%,
+		100% {
+			opacity: 0.35;
+			transform: scale(0.85);
+		}
+		50% {
+			opacity: 1;
+			transform: scale(1.1);
+		}
+	}
+	.hw-empty {
+		height: 100%;
+		display: grid;
+		place-content: center;
+		text-align: center;
+		padding: 28px;
+		gap: 6px;
+	}
+	.hw-empty-title {
+		margin: 0;
+		font-family: var(--font-display);
+		font-size: 14px;
+		font-weight: 800;
+		color: var(--color-fg);
+	}
+	.hw-empty-sub {
+		margin: 0;
+		max-width: 400px;
 		font-size: 12.5px;
 		color: var(--color-fg-muted);
 	}

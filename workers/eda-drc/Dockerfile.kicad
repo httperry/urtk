@@ -1,0 +1,22 @@
+ARG KICAD_TAG=8.0
+FROM kicad/kicad:${KICAD_TAG}
+
+USER root
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      nodejs \
+      unzip \
+      ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+COPY worker-base.mjs kicad-server.mjs /app/
+
+RUN useradd --create-home --shell /bin/false worker && chown -R worker:worker /app
+USER worker
+
+ENV PORT=8080 \
+    JOB_TIMEOUT_MS=90000 \
+    TMPDIR=/tmp
+
+EXPOSE 8080
+CMD ["node", "/app/kicad-server.mjs"]

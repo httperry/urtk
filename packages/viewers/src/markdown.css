@@ -270,13 +270,16 @@
 
 .md-prose blockquote {
 	position: relative;
-	margin: 0.75em 0;
-	padding: 0.65em 1em 0.65em 1.05em;
-	border: 1px solid var(--color-border);
-	border-left: 3px solid var(--color-fg-faint);
-	border-radius: var(--r-control);
+	margin: 0.9em 0;
+	padding: 0.9em 1.25em;
+	border: 1px solid var(--color-frame-border);
+	border-radius: var(--r-card);
 	background: var(--color-tray);
 	color: var(--color-fg-2);
+	font-family: 'Times New Roman', Times, Georgia, serif;
+	font-style: italic;
+	font-size: 1.04em;
+	line-height: 1.6;
 }
 
 .md-prose blockquote strong {
@@ -340,6 +343,53 @@
 	height: auto;
 	border-radius: var(--r-control);
 	border: 1px solid var(--color-border);
+	vertical-align: middle;
+}
+
+.md-prose[data-clickable-images='true'] img:not(.md-emoji):not([src*='img.shields.io']) {
+	cursor: zoom-in;
+	transition:
+		border-color 140ms ease,
+		filter 140ms ease;
+}
+
+.md-prose[data-clickable-images='true'] img:not(.md-emoji):not([src*='img.shields.io']):hover {
+	border-color: var(--color-border-strong);
+	filter: brightness(1.04);
+}
+
+.md-prose[data-clickable-images='true'] a img:not(.md-emoji):not([src*='img.shields.io']) {
+	cursor: pointer;
+}
+
+.md-prose img[src*='img.shields.io'],
+.md-prose img[src*='assets.hackclub.com'],
+.md-prose picture img,
+.md-prose img[width] {
+	border: 0;
+}
+
+.md-prose img[src*='img.shields.io'] {
+	border-radius: 3px;
+	display: inline-block;
+	margin: 1px 2px 1px 0;
+}
+
+.md-prose img[src*='assets.hackclub.com'] {
+	display: inline-block;
+	border-radius: 0;
+}
+
+.md-prose p[align='center'] {
+	text-align: center;
+}
+
+.md-prose p[align='center'] img {
+	display: inline-block;
+}
+
+.md-prose picture {
+	display: inline-block;
 }
 
 .md-prose .md-math-inline {

@@ -10,76 +10,112 @@ import type {
 	ShipSnapshot
 } from '@urtk/types';
 
+const MU_ATLAS_RAW = 'https://raw.githubusercontent.com/httperry/muAtlas/main';
+const MU_ATLAS_BLOB = 'https://github.com/httperry/muAtlas/blob/main';
+
 const MOCK_SHIPS: Record<string, ShipSnapshot> = {
 	'ship-hw-1': {
 		id: 'ship-hw-1',
 		shipNumber: 1,
-		projectId: 'proj-macropad',
-		projectName: 'Macropad Mini v2',
+		projectId: 'proj-muatlas',
+		projectName: 'Project μAtlas',
 		projectDescription:
-			'Custom 4x3 hot-swap RP2040 macropad with EC11 rotary encoder, OLED status display, and gasket-mounted 3D-printed case.',
+			'A custom carrier board designed to squeeze every ounce of performance out of the LattePanda Mu (Intel N100) — compact open-source NAS and home server.',
 		projectVersion: 3,
-		makerId: 'maker-maya',
-		makerName: 'Maya Chen',
+		makerId: 'maker-perry',
+		makerName: 'Priyadarshan Mahankuda',
 		maker: {
-			id: 'maker-maya',
-			fullName: 'Maya Chen',
-			firstName: 'Maya',
-			lastName: 'Chen',
-			slackId: 'U07MAYA42K',
-			slackUsername: 'mayachen',
-			githubUsername: 'mayachen-hw',
-			trackerUserId: 'trk_maya_9102',
+			id: 'maker-perry',
+			fullName: 'Priyadarshan Mahankuda',
+			firstName: 'Priyadarshan',
+			lastName: 'Mahankuda',
+			slackId: 'U07PERRY01',
+			slackUsername: 'httperry',
+			githubUsername: 'httperry',
+			trackerUserId: 'trk_perry_0101',
 			yswsEligible: true,
 			verificationStatus: 'verified'
 		},
 		kind: 'hardware',
-		tier: 2,
+		tier: 3,
 		shipType: 'new',
 		stage: 'review',
-		createdAt: '2026-12-19T14:20:00Z',
-		repoUrl: 'https://github.com/example/macropad-mini-v2',
-		repoCommitSha: 'a94c2f18b7e21d9f0123456789abcdef12345678',
-		demoUrl: 'https://example.com/macropad-demo',
-		journalUrl: 'https://example.com/macropad-journal',
+		createdAt: '2026-11-13T16:52:54Z',
+		repoUrl: 'https://github.com/httperry/muAtlas',
+		repoCommitSha: '4b83859276bb2c08c39254dbabe26020041641a7',
+		demoUrl: 'https://github.com/httperry/muAtlas#board-preview',
+		journalUrl: 'https://github.com/httperry/muAtlas/blob/main/JOURNAL.md',
 		makerNotes:
-			'Custom 4x3 hot-swap macropad with rotary encoder, OLED status readout, and 3D-printed gasket case.',
-		readmeMarkdown: `# Macropad Mini v2 :rocket:
+			'Custom carrier board for the LattePanda Mu compute module with dual M.2 NVMe slots, SATA, 2.5GbE, HDMI, and 4x USB-A.',
+		readmeMarkdown: `<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="${MU_ATLAS_RAW}/Resources/Icons/Icon%20Exports/Icon-macOS-Default-1024@1x.png">
+  <source media="(prefers-color-scheme: light)" srcset="${MU_ATLAS_RAW}/Resources/Icons/Icon%20Exports/Icon-macOS-Dark-1024@1x.png">
+  <img alt="μAtlas Icon" src="${MU_ATLAS_RAW}/Resources/Icons/Icon%20Exports/Icon-macOS-Default-1024@1x.png" width="100">
+</picture>
 
-A compact **RP2040-based** macropad with a 128×32 OLED and EC11 rotary encoder.
+# Project μAtlas
 
-> Open-source hardware & QMK/VIA firmware — all CAD, Gerbers, and BOM files are included in this repo.
+![Status](https://img.shields.io/badge/Status-In%20Development-orange?style=flat-square)
+![Compute](https://img.shields.io/badge/SoC-Intel%20N100-lightgrey?style=flat-square)
+![License](https://img.shields.io/badge/License-MIT-yellow?style=flat-square)
 
-## Features
+**A custom carrier board for the LattePanda Mu (Intel N100) - built as a compact, open-source NAS and home server.**
 
-- [x] 12 Kailh hot-swap sockets
-- [x] USB-C with ESD protection ($Z_{\\text{diff}} \\approx 90\\,\\Omega$)
-- [x] Open-source QMK/VIA firmware
-- [x] Gasket-mounted enclosure (STEP included)
+---
 
-### Quick Specs
+**Navigate:** [Schematics](${MU_ATLAS_BLOB}/Schematics/README.md) · [PCB](${MU_ATLAS_BLOB}/PCB/README.md) · [BOM](${MU_ATLAS_BLOB}/BOM/README.md) · [Resources](${MU_ATLAS_BLOB}/Resources/README.md)
 
-| Spec | Value |
-| --- | --- |
-| MCU | \`RP2040\` (dual-core M0+) |
-| Flash | \`W25Q16\` (2 MB QSPI) |
-| Board Size | \`82 × 68 mm\` (2-layer) |
-| Display | SSD1306 0.91" OLED |
+---
 
-#### Build & Flash
+## Overview
 
-\`\`\`bash
-qmk compile -kb macropad_mini_v2 -km via
-qmk flash -kb macropad_mini_v2 -km via
-\`\`\`
+![Hero Image](${MU_ATLAS_RAW}/Resources/blender_renders/h5715ib4.png)
 
-##### Wiring Notes
+Project μAtlas is a custom PCB carrier board for the LattePanda Mu compute module. It includes an I/O of HDMI ports, SATA ports, NVMe Ports for Stoarge and Networking, and USB ports :oke:
+The project was designed in mind to use as a home server and running VMs, NAS, etc. on it
 
-Double-check \`SDA\` / \`SCL\` pull-ups ($4.7\\,\\text{k}\\Omega$) before soldering the OLED header.
+For detailed specs, see the [Schematics](${MU_ATLAS_BLOB}/Schematics/README.md), [PCB](${MU_ATLAS_BLOB}/PCB/README.md), and [BOM](${MU_ATLAS_BLOB}/BOM/README.md).
 
-###### License
+For Blender Renders, see [Blender Renders](https://github.com/httperry/muAtlas/tree/main/Resources/blender_renders)
 
-MIT Hardware & Firmware :sparkles:`,
+---
+
+## Board Preview
+
+<p align="center">
+  <img src="${MU_ATLAS_RAW}/Resources/PCB_Images/Screenshot%202026-10-24%20120139.png" alt="μAtlas 3D Isometric View" width="850">
+</p>
+
+| Top Side (SoM & Power Rails) | Bottom Side (Dual M.2 & RTC Battery) |
+|:---:|:---:|
+| <img src="${MU_ATLAS_RAW}/Resources/PCB_Images/Screenshot%202026-10-24%20120110.png" alt="Top View" width="420"> | <img src="${MU_ATLAS_RAW}/Resources/PCB_Images/Screenshot%202026-10-24%20120121.png" alt="Bottom View" width="420"> |
+
+<p align="center">
+  <em>Rear I/O Profile (2.5GbE, HDMI, 4x USB-A):</em><br>
+  <img src="${MU_ATLAS_RAW}/Resources/PCB_Images/Screenshot%202026-10-24%20120157.png" alt="Rear I/O Profile View" width="850">
+</p>
+
+---
+
+## Progress
+
+| Module | Status | Schematic |
+|---|---|---|
+| PWR Management | ![Complete](https://img.shields.io/badge/Schematic-Complete-brightgreen?style=flat-square) | [View](${MU_ATLAS_BLOB}/Schematics/PWR%20Management/README.md) |
+| SATA Connections | ![Complete](https://img.shields.io/badge/Schematic-Complete-brightgreen?style=flat-square) | [View](${MU_ATLAS_BLOB}/Schematics/SATA%20Connections/README.md) |
+| SO-DIMM Connections | ![Complete](https://img.shields.io/badge/Schematic-Complete-brightgreen?style=flat-square) | [View](${MU_ATLAS_BLOB}/Schematics/SO-DIMM%20Connections/README.md) |
+| NVMe Connections | ![Complete](https://img.shields.io/badge/Schematic-Complete-brightgreen?style=flat-square) | [View](${MU_ATLAS_BLOB}/Schematics/NVMe%20Connections/README.md) |
+| IO Connections | ![Complete](https://img.shields.io/badge/Schematic-Complete-brightgreen?style=flat-square) | [View](${MU_ATLAS_BLOB}/Schematics/IO%20Connections/README.md) |
+| PCB Layout & Routing | ![Complete](https://img.shields.io/badge/Status-Complete-brightgreen?style=flat-square) | [View](${MU_ATLAS_BLOB}/PCB/README.md) |
+| Fabrication & Assembly | ![Ready](https://img.shields.io/badge/Files-Ready-brightgreen?style=flat-square) | [View](${MU_ATLAS_BLOB}/PCB/Fabrication/README.md) |
+
+## License
+
+MIT — see [LICENSE](${MU_ATLAS_BLOB}/LICENSE).
+
+---
+
+<img src="https://assets.hackclub.com/flag-standalone.svg" alt="Hack Club" width="48"> &nbsp; A [Hack Club](https://hackclub.com) project.`,
 		journalMarkdown: `# Build Journal
 
 ## Day 1 — Schematic
@@ -126,7 +162,7 @@ MIT Hardware & Firmware :sparkles:`,
 			}
 		],
 		bomTotalDeclared: 34.5,
-		coverImageUrl: '/images/macropad-cover.svg',
+		coverImageUrl: `${MU_ATLAS_RAW}/Resources/PCB_Images/Screenshot%202026-10-24%20120139.png`,
 		hours: {
 			rawHours: 23.0,
 			source: 'journal + code-tracker + lapses',
@@ -190,8 +226,131 @@ MIT Hardware & Firmware :sparkles:`,
 				noteToMaker: 'Love the compact rotary encoder layout! Please export your Gerber zip and double-check the BOM count for the Kailh hotswap sockets.'
 			}
 		],
-		cadFiles: ['cad/top_case.step', 'cad/bottom_case.step', 'cad/knob.stl'],
-		pcbFiles: ['pcb/macropad.kicad_sch', 'pcb/macropad.kicad_pcb', 'gerbers/macropad_gerbers.zip'],
+		cadFiles: [],
+		pcbFiles: [
+			'PCB/ProPrj_μAtlas-Pro_2026-10-24.epro',
+			'PCB/Fabrication/Gerber_μAtlas_PCB_2026-10-24.zip',
+			'PCB/Fabrication/PickAndPlace_μAtlas_PCB_2026_10_24.csv',
+			'Schematics/PWR Management/PWR_Management_2026-06-21.schdoc',
+			'Schematics/PWR Management/SCH_μAtlas_2026-06-21.json',
+			'Schematics/PWR Management/PWR Management.pdf',
+			'Schematics/SATA Connections/SATA Ports.schdoc',
+			'Schematics/SATA Connections/SCH_μAtlas_2026-06-21.json',
+			'Schematics/SATA Connections/SATA Ports.pdf',
+			'Schematics/NVMe Connections/Networking/NVMe_(Networking)_Ports.schdoc',
+			'Schematics/NVMe Connections/Networking/SCH_μAtlas_2026-06-21.json',
+			'Schematics/NVMe Connections/Networking/Networking.pdf',
+			'Schematics/NVMe Connections/Storage/NVMe_(Storage)_Ports.schdoc',
+			'Schematics/NVMe Connections/Storage/SCH_μAtlas_2026-06-22.json',
+			'Schematics/NVMe Connections/Storage/Schematic_Atlas_2026-06-22.pdf',
+			'Schematics/IO Connections/Ethernet/IO_Ethernet.schdoc',
+			'Schematics/IO Connections/Ethernet/SCH_μAtlas_2026-06-22.json',
+			'Schematics/IO Connections/Ethernet/Schematic_Atlas_2026-06-22.pdf',
+			'Schematics/IO Connections/HDMI/IO_HDMI.schdoc',
+			'Schematics/IO Connections/HDMI/SCH_μAtlas_2026-06-27.json',
+			'Schematics/IO Connections/HDMI/Schematic_Atlas_2026-06-27.pdf',
+			'Schematics/IO Connections/USB/IO_USB.schdoc',
+			'Schematics/IO Connections/USB/SCH_μAtlas_2026-06-26.json',
+			'Schematics/IO Connections/USB/Schematic_Atlas_2026-06-26.pdf'
+		],
+		hardwarePreviews: [
+			{
+				id: 'pcb-full',
+				category: 'pcb',
+				label: 'Full PCB Layout',
+				path: 'PCB/PCB_μAtlas_PCB_2026-10-24.png',
+				url: `${MU_ATLAS_RAW}/PCB/PCB_%CE%BCAtlas_PCB_2026-10-24.png`,
+				rawUrl: `${MU_ATLAS_BLOB}/PCB/PCB_%CE%BCAtlas_PCB_2026-10-24.png`
+			},
+			{
+				id: 'pcb-top',
+				category: 'pcb',
+				label: 'Top Side (SoM & Power)',
+				path: 'Resources/PCB_Images/Screenshot 2026-10-24 120110.png',
+				url: `${MU_ATLAS_RAW}/Resources/PCB_Images/Screenshot%202026-10-24%20120110.png`,
+				rawUrl: `${MU_ATLAS_BLOB}/Resources/PCB_Images/Screenshot%202026-10-24%20120110.png`
+			},
+			{
+				id: 'pcb-bottom',
+				category: 'pcb',
+				label: 'Bottom Side (Dual M.2)',
+				path: 'Resources/PCB_Images/Screenshot 2026-10-24 120121.png',
+				url: `${MU_ATLAS_RAW}/Resources/PCB_Images/Screenshot%202026-10-24%20120121.png`,
+				rawUrl: `${MU_ATLAS_BLOB}/Resources/PCB_Images/Screenshot%202026-10-24%20120121.png`
+			},
+			{
+				id: 'sch-pwr',
+				category: 'schematic',
+				label: 'PWR Management',
+				path: 'Schematics/PWR Management/PWR Management.svg',
+				url: `${MU_ATLAS_RAW}/Schematics/PWR%20Management/PWR%20Management.svg`,
+				rawUrl: `${MU_ATLAS_BLOB}/Schematics/PWR%20Management/PWR%20Management.svg`
+			},
+			{
+				id: 'sch-sata',
+				category: 'schematic',
+				label: 'SATA Ports',
+				path: 'Schematics/SATA Connections/SATA Ports.svg',
+				url: `${MU_ATLAS_RAW}/Schematics/SATA%20Connections/SATA%20Ports.svg`,
+				rawUrl: `${MU_ATLAS_BLOB}/Schematics/SATA%20Connections/SATA%20Ports.svg`
+			},
+			{
+				id: 'sch-nvme-net',
+				category: 'schematic',
+				label: 'NVMe (Networking)',
+				path: 'Schematics/NVMe Connections/Networking/Networking.svg',
+				url: `${MU_ATLAS_RAW}/Schematics/NVMe%20Connections/Networking/Networking.svg`,
+				rawUrl: `${MU_ATLAS_BLOB}/Schematics/NVMe%20Connections/Networking/Networking.svg`
+			},
+			{
+				id: 'sch-nvme-sto',
+				category: 'schematic',
+				label: 'NVMe (Storage)',
+				path: 'Schematics/NVMe Connections/Storage/Schematic_Atlas_2026-06-22.svg',
+				url: `${MU_ATLAS_RAW}/Schematics/NVMe%20Connections/Storage/Schematic_Atlas_2026-06-22.svg`,
+				rawUrl: `${MU_ATLAS_BLOB}/Schematics/NVMe%20Connections/Storage/Schematic_Atlas_2026-06-22.svg`
+			},
+			{
+				id: 'sch-eth',
+				category: 'schematic',
+				label: 'IO · Ethernet',
+				path: 'Schematics/IO Connections/Ethernet/Schematic_Atlas_2026-06-22.svg',
+				url: `${MU_ATLAS_RAW}/Schematics/IO%20Connections/Ethernet/Schematic_Atlas_2026-06-22.svg`,
+				rawUrl: `${MU_ATLAS_BLOB}/Schematics/IO%20Connections/Ethernet/Schematic_Atlas_2026-06-22.svg`
+			},
+			{
+				id: 'sch-hdmi',
+				category: 'schematic',
+				label: 'IO · HDMI',
+				path: 'Schematics/IO Connections/HDMI/Schematic_Atlas_2026-06-27.svg',
+				url: `${MU_ATLAS_RAW}/Schematics/IO%20Connections/HDMI/Schematic_Atlas_2026-06-27.svg`,
+				rawUrl: `${MU_ATLAS_BLOB}/Schematics/IO%20Connections/HDMI/Schematic_Atlas_2026-06-27.svg`
+			},
+			{
+				id: 'sch-usb',
+				category: 'schematic',
+				label: 'IO · USB',
+				path: 'Schematics/IO Connections/USB/Schematic_Atlas_2026-06-26.svg',
+				url: `${MU_ATLAS_RAW}/Schematics/IO%20Connections/USB/Schematic_Atlas_2026-06-26.svg`,
+				rawUrl: `${MU_ATLAS_BLOB}/Schematics/IO%20Connections/USB/Schematic_Atlas_2026-06-26.svg`
+			},
+			{
+				id: 'ren-iso',
+				category: 'render',
+				label: '3D Isometric',
+				path: 'Resources/PCB_Images/Screenshot 2026-10-24 120139.png',
+				url: `${MU_ATLAS_RAW}/Resources/PCB_Images/Screenshot%202026-10-24%20120139.png`,
+				rawUrl: `${MU_ATLAS_BLOB}/Resources/PCB_Images/Screenshot%202026-10-24%20120139.png`
+			},
+			{
+				id: 'ren-io',
+				category: 'render',
+				label: 'Rear I/O Profile',
+				path: 'Resources/PCB_Images/Screenshot 2026-10-24 120157.png',
+				url: `${MU_ATLAS_RAW}/Resources/PCB_Images/Screenshot%202026-10-24%20120157.png`,
+				rawUrl: `${MU_ATLAS_BLOB}/Resources/PCB_Images/Screenshot%202026-10-24%20120157.png`
+			}
+		],
 		files: [
 			{
 				path: 'README.md',
@@ -237,13 +396,13 @@ MIT Hardware & Firmware :sparkles:`,
 		],
 		diffSinceLastShip: [],
 		bom: [
-			{ ref: 'U1', part: 'RP2040 MCU', quantity: 1, unitPrice: 0.8, supplier: 'LCSC', verified: true },
-			{ ref: 'U2', part: 'W25Q16JVUXIQ Flash', quantity: 1, unitPrice: 0.45, supplier: 'LCSC', verified: true },
-			{ ref: 'J1', part: 'USB-C 16P Receptacle', quantity: 1, unitPrice: 0.35, supplier: 'LCSC', verified: true },
-			{ ref: 'DISP1', part: 'SSD1306 0.91" OLED', quantity: 1, unitPrice: 2.2, supplier: 'AliExpress', verified: true },
-			{ ref: 'SW1-12', part: 'Hot-swap sockets + switches', quantity: 12, unitPrice: 0.55, supplier: 'Keychron', verified: true },
-			{ ref: 'PCB', part: 'JLCPCB 5x 2-layer + shipping', quantity: 1, unitPrice: 14.5, supplier: 'JLCPCB', verified: false },
-			{ ref: 'CASE', part: '3D print filament (PLA)', quantity: 1, unitPrice: 11.2, supplier: 'Local', verified: false }
+			{ ref: 'C105876', part: 'RC0402JR-07330RL (330Ω 0402)', quantity: 100, unitPrice: 0.0019, supplier: 'LCSC', verified: true },
+			{ ref: 'C2915631', part: 'SMTSO2530CTJ Standoffs', quantity: 5, unitPrice: 0.079, supplier: 'LCSC', verified: true },
+			{ ref: 'C398370', part: 'TLV62568DRLR Buck Reg 1A', quantity: 5, unitPrice: 0.3033, supplier: 'LCSC', verified: true },
+			{ ref: 'C20607729', part: 'AR03BTS1002 (10kΩ ±0.1% 0603)', quantity: 5, unitPrice: 0.2571, supplier: 'LCSC', verified: true },
+			{ ref: 'C126900', part: 'CR0603FA1001G (1kΩ ±1% 0603)', quantity: 100, unitPrice: 0.0095, supplier: 'LCSC', verified: true },
+			{ ref: 'C191915', part: 'ERA2AEB103X (10kΩ ±0.1% 0402)', quantity: 5, unitPrice: 0.0935, supplier: 'LCSC', verified: true },
+			{ ref: 'C41425435', part: 'APCI01083-P001A (75P SMD Conn)', quantity: 1, unitPrice: 1.1519, supplier: 'LCSC', verified: false }
 		],
 		drcReport: {
 			tool: 'kicad-cli 8.0',
