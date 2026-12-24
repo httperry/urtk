@@ -4,6 +4,8 @@ export type ReviewStage = 'queue' | 'review' | 'second_pass' | 'decided';
 
 export type DecisionOutcome = 'approved' | 'approved_with_hours_cut' | 'changes_requested' | 'rejected';
 
+export type ReturnSeverity = 'low' | 'medium' | 'high';
+
 export type PreCheckStatus = 'pass' | 'warn' | 'fail' | 'error' | 'skipped';
 
 export type FlagSeverity = 'info' | 'warn' | 'high';
@@ -284,6 +286,7 @@ export interface ShipSnapshot {
 
 export interface ReviewDecision {
 	outcome: DecisionOutcome;
+	returnSeverity?: ReturnSeverity;
 	approvedHours?: number;
 	deflationReasonTags: DeflationReasonTag[];
 	deflationNote?: string;
@@ -298,6 +301,8 @@ export interface QueueItem {
 	id: string;
 	projectName: string;
 	makerName: string;
+	makerAvatarUrl?: string;
+	coverImageUrl?: string;
 	kind: ProjectKind;
 	tier?: number;
 	shipType: 'new' | 'update' | 'resubmission';
@@ -305,6 +310,24 @@ export interface QueueItem {
 	/** Host ship completion stage: null = not reviewed yet, 'first_pass' = 1st pass done, 'second_pass' = completely done. */
 	reviewStage?: 'first_pass' | 'second_pass' | null;
 	createdAt: string;
+	firstSubmittedAt?: string;
+	resubmittedAt?: string;
+	returnedAt?: string;
+	returnSeverity?: ReturnSeverity;
+	previousReviewerId?: string;
+	previousReviewerName?: string;
+	isExpressResub?: boolean;
+	isExpressOverflow?: boolean;
+	dayBucket?: string;
+	returnCount?: number;
+	daysQueued?: number;
+	daysSinceResubmission?: number;
+	priorityScore?: number;
+	priorityReasons?: string[];
+	scoreBreakdown?: { label: string; points: number }[];
+	slaBreached?: boolean;
+	priorityMatched?: boolean;
+	claimedBy?: string;
 	priorityForYou?: boolean;
 	flagCount: number;
 	highFlagCount: number;
@@ -324,6 +347,10 @@ export interface ReviewAdapter {
 	saveCheck(shipId: string, rubricId: string, passed: boolean, note?: string): Promise<void>;
 	addFlag(shipId: string, flag: NewReviewFlag): Promise<ReviewFlag>;
 	submitDecision(shipId: string, decision: ReviewDecision): Promise<void>;
+	/** Optional: acquire or heartbeat a review lock (30-min idle expiry). */
+	claimShip?(shipId: string): Promise<{ mine: true; expiresAt?: string } | { mine: false; holder: string }>;
+	/** Optional: release the current reviewer's lock on a ship. */
+	releaseClaim?(shipId: string): Promise<void>;
 	/** Optional: resolve Slack custom emoji names (`{ rocket: 'https://...' }`) for Markdown rendering. */
 	loadSlackEmojis?(names: string[]): Promise<SlackEmojiMap>;
 }

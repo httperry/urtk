@@ -8,6 +8,7 @@
 		PastReviewEntry,
 		PreCheckResult,
 		QueueItem,
+		ReturnSeverity,
 		ReviewAdapter,
 		ReviewFlag,
 		RubricItem,
@@ -21,7 +22,8 @@
 		DrcReportViewer,
 		FileTree,
 		HardwarePreviewSlot,
-		MarkdownViewer
+		MarkdownViewer,
+		parseBomCsv
 	} from '@urtk/viewers';
 	import ArrowLeft from 'phosphor-svelte/lib/ArrowLeft';
 	import ArrowSquareOut from 'phosphor-svelte/lib/ArrowSquareOut';
@@ -64,7 +66,7 @@
 		reviewerName = 'You',
 		reviewerAvatarUrl,
 		settingsHref = '/settings',
-		goal = { label: 'Weekly goal', current: 7, target: 12, unit: 'reviews' },
+		goal = null,
 		slackEmojis = {}
 	}: {
 		adapter: ReviewAdapter;
@@ -98,8 +100,21 @@
 	// Snappy drag-to-open / drag-to-close state (fixed width — rests at an 8px Antigravity-style frame rail when closed!)
 	const DRAWER_W = 372;
 	const CLOSED_RAIL_W = 8;
+	const PEEL_DEADZONE = 6;
+	const DETACH_THRESHOLD = 42;
 	let dragOffsetX = $state<number | null>(null);
 	let dragging = $state(false);
+	let pinboardDetached = $state(false);
+	let floatingTab = $state<'detach' | 'redock' | null>(null);
+	let floatingSnapped = $state(false);
+	let floatingX = $state(0);
+	let floatingY = $state(0);
+	let floatingMag = $state(0);
+	let detachPeelX = $state(0);
+	let pbSlotH = $state(93.34);
+	let railSlotEl = $state<HTMLElement | null>(null);
+	let pinTabEl = $state<HTMLElement | null>(null);
+	let floatingRaf = 0;
 	let dragStartX = 0;
 	let dragStartW = 0;
 	let dragStartTime = 0;
@@ -150,6 +165,17 @@
 	let holdForSecondPass = $state(false);
 	let submitting = $state(false);
 	let pendingOutcome = $state<DecisionOutcome | null>(null);
+	let returnSeverity = $state<ReturnSeverity>('medium');
+
+	// Review lock / heartbeat state (30m idle timeout)
+	const LOCK_IDLE_MS = 30 * 60_000;
+	const LOCK_HEARTBEAT_MS = 60_000;
+	let lockLost = $state(false);
+	let lockReason = $state<'idle' | 'taken'>('idle');
+	let lockHolder = $state<string | null>(null);
+	let reclaimingLock = $state(false);
+	let lastActivityAt = Date.now();
+	let lastHeartbeatAt = 0;
 	let decisionFocused = $state(false);
 	let timeHovered = $state(false);
 	let decisionFieldsEl = $state<HTMLElement | null>(null);
@@ -595,6 +621,13 @@
 
 	function toggleSide(next: SideTabId) {
 		if (dragMoved) return;
+		if (next === 'pinboard' && pinboardDetached) {
+			// Clicking the rail tab while detached re-docks or focuses it cleanly
+			pinboardDetached = false;
+			sideTab = 'pinboard';
+			lastSideTab = 'pinboard';
+			return;
+		}
 		if (sideTab === next) {
 			sideTab = null;
 		} else {
@@ -606,6 +639,182 @@
 		}
 	}
 
+	function getPinboardSlotCenter() {
+		const decBtn = railSlotEl?.querySelector('.folder-tab') as HTMLElement | null;
+		const h = pbSlotH || 93.34;
+		if (decBtn) {
+			const r = decBtn.getBoundingClientRect();
+			return {
+				x: r.left + 19,
+				y: r.bottom + 11 + h / 2
+			};
+		}
+		return {
+			x: window.innerWidth - effectiveDrawerW - 17,
+			y: 234.5
+		};
+	}
+
+	function createFloatingController(opts: {
+		startX: number;
+		startY: number;
+		startSnapped: boolean;
+		requireClearBeforeSnap?: boolean;
+		getCursor: () => { x: number; y: number };
+	}) {
+		if (floatingRaf) cancelAnimationFrame(floatingRaf);
+		let posX = opts.startX;
+		let posY = opts.startY;
+		let velX = 0;
+		let velY = 0;
+		let mag = opts.startSnapped ? 1 : 0;
+		let velMag = 0;
+		let snapped = opts.startSnapped;
+		let settled = !snapped;
+		let canSnap = !opts.requireClearBeforeSnap;
+		let minCurX = opts.getCursor().x;
+		let lastT = performance.now();
+
+		floatingSnapped = snapped;
+		floatingX = posX;
+		floatingY = posY;
+		floatingMag = mag;
+
+		const tick = (now: number) => {
+			// Real dt clamped so 60Hz, 120Hz ProMotion Safari, and 144Hz feel identical
+			const dt = Math.min(0.032, Math.max(0.001, (now - lastT) / 1000));
+			lastT = now;
+
+			const cur = opts.getCursor();
+			const slot = getPinboardSlotCenter();
+			const dx = cur.x - slot.x;
+			const dy = cur.y - slot.y;
+			const dist = Math.hypot(dx, dy);
+			const overDrawerDeep = window.innerWidth - cur.x < DRAWER_W - 28;
+
+			if (cur.x < minCurX) minCurX = cur.x;
+			if (!canSnap && (cur.x < slot.x - 62 || cur.x > minCurX + 14)) {
+				canSnap = true;
+			}
+
+			const prevSnapped = snapped;
+			if (snapped) {
+				// Firm hysteresis so breaking free feels intentional and crisp
+				const pulledLeft = cur.x < slot.x - 118 && dist > 140 && window.innerWidth - cur.x >= DRAWER_W;
+				const pulledVert = Math.abs(dy) > 195 && dist > 145 && window.innerWidth - cur.x >= DRAWER_W;
+				if (pulledLeft || pulledVert) snapped = false;
+			} else if (canSnap) {
+				// Welcoming magnetic catch when approaching the notch or drawer
+				const nearNotch = dist < 96;
+				const touchingRail = cur.x >= slot.x - 58 && Math.abs(dy) < 135;
+				if (nearNotch || touchingRail || overDrawerDeep) snapped = true;
+			}
+
+			if (snapped !== prevSnapped) {
+				settled = false;
+				floatingSnapped = snapped;
+			}
+
+			let targetX = cur.x;
+			let targetY = cur.y;
+			let targetMag = 0;
+			let kPos = 540;
+			let cPos = 42;
+			const kMag = snapped ? 360 : 480;
+			const cMag = snapped ? 36 : 42;
+
+			if (snapped) {
+				// Exact flush docked position covering the drawer border by 2px (same as .folder-tab.active)
+				targetX = slot.x;
+				targetY = slot.y;
+				targetMag = 1;
+				kPos = 420;
+				cPos = 38;
+			} else if (canSnap && (dist < 195 || (cur.x > slot.x - 190 && Math.abs(dy) < 230))) {
+				// Tactile straight magnetic tug as the pill approaches the notch
+				const dScore = Math.max(0, Math.min(1, 1 - (dist - 96) / 100));
+				const hScore =
+					Math.max(0, Math.min(1, (cur.x - (slot.x - 190)) / 132)) *
+					Math.max(0, Math.min(1, 1 - Math.abs(dy) / 230));
+				const near = Math.max(dScore, hScore);
+				const eased = near * near * (3 - 2 * near);
+				targetX = cur.x + (slot.x - cur.x) * (eased * 0.42);
+				targetY = cur.y + (slot.y - cur.y) * (eased * 0.42);
+				targetMag = 0;
+				kPos = 360;
+				cPos = 34;
+				settled = false;
+			}
+
+			if (!snapped && settled) {
+				// Exact 1:1 mouse tracking — zero lag, zero tilt
+				posX = cur.x;
+				posY = cur.y;
+				velX = 0;
+				velY = 0;
+				mag = 0;
+				velMag = 0;
+			} else {
+				// Critically-damped harmonic spring integration
+				const ax = kPos * (targetX - posX) - cPos * velX;
+				const ay = kPos * (targetY - posY) - cPos * velY;
+				velX += ax * dt;
+				velY += ay * dt;
+				posX += velX * dt;
+				posY += velY * dt;
+
+				const aMag = kMag * (targetMag - mag) - cMag * velMag;
+				velMag += aMag * dt;
+				mag += velMag * dt;
+				if (mag < 0.001 && targetMag === 0 && Math.abs(velMag) < 0.02) {
+					mag = 0;
+					velMag = 0;
+				}
+				if (mag > 0.999 && targetMag === 1 && Math.abs(velMag) < 0.02) {
+					mag = 1;
+					velMag = 0;
+				}
+				mag = Math.max(0, Math.min(1, mag));
+
+				if (
+					!snapped &&
+					targetX === cur.x &&
+					targetY === cur.y &&
+					mag === 0 &&
+					Math.hypot(cur.x - posX, cur.y - posY) < 1.2 &&
+					Math.hypot(velX, velY) < 15
+				) {
+					posX = cur.x;
+					posY = cur.y;
+					velX = 0;
+					velY = 0;
+					settled = true;
+				}
+			}
+
+			floatingX = posX;
+			floatingY = posY;
+			floatingMag = mag;
+			floatingRaf = requestAnimationFrame(tick);
+		};
+		floatingRaf = requestAnimationFrame(tick);
+
+		return {
+			isSnapped: () => snapped,
+			stop: () => {
+				if (floatingRaf) {
+					cancelAnimationFrame(floatingRaf);
+					floatingRaf = 0;
+				}
+				const wasSnapped = snapped;
+				floatingTab = null;
+				floatingSnapped = false;
+				floatingMag = 0;
+				return wasSnapped;
+			}
+		};
+	}
+
 	function startDrawerDrag(e: PointerEvent, tab?: SideTabId) {
 		if (e.button !== 0) return;
 		dragStartX = e.clientX;
@@ -615,15 +824,60 @@
 		dragTargetTab = tab ?? lastSideTab;
 		dragging = true;
 		dragOffsetX = dragStartW;
+		detachPeelX = 0;
+
+		if (tab === 'pinboard' && pinTabEl) {
+			const h = pinTabEl.getBoundingClientRect().height;
+			if (h > 40) pbSlotH = h;
+		}
+
+		let curX = e.clientX;
+		let curY = e.clientY;
+		let controller: ReturnType<typeof createFloatingController> | null = null;
+
 		const move = (ev: PointerEvent) => {
-			const dx = dragStartX - ev.clientX; // positive = dragged left (open)
+			curX = ev.clientX;
+			curY = ev.clientY;
+			const dx = dragStartX - curX; // positive = dragged left (open)
 			if (Math.abs(dx) > 5) dragMoved = true;
 			const raw = dragStartW + dx;
-			// Soft rubber-band past closed/open bounds (fixed width, no resize!)
+			const canDetach = dragTargetTab === 'pinboard' && !pinboardDetached;
+
+			if (controller) {
+				// Already peeled off: keep drawer calm at DRAWER_W; controller tracks mouse / re-snaps
+				dragOffsetX = DRAWER_W;
+				return;
+			}
+
+			if (canDetach && raw > DRAWER_W) {
+				dragOffsetX = DRAWER_W;
+				const over = raw - DRAWER_W;
+				if (over > DETACH_THRESHOLD) {
+					const r = pinTabEl?.getBoundingClientRect();
+					const startX = r ? r.left + r.width / 2 : curX;
+					const startY = r ? r.top + r.height / 2 : curY;
+					detachPeelX = 0;
+					floatingTab = 'detach';
+					controller = createFloatingController({
+						startX,
+						startY,
+						startSnapped: false,
+						requireClearBeforeSnap: true,
+						getCursor: () => ({ x: curX, y: curY })
+					});
+				} else if (over > PEEL_DEADZONE) {
+					detachPeelX = -(over - PEEL_DEADZONE) * 0.65;
+				} else {
+					detachPeelX = 0;
+				}
+				return;
+			}
+
+			detachPeelX = 0;
 			if (raw < CLOSED_RAIL_W) {
-				dragOffsetX = CLOSED_RAIL_W + (raw - CLOSED_RAIL_W) * 0.12;
+				dragOffsetX = CLOSED_RAIL_W + Math.max(-14, (raw - CLOSED_RAIL_W) * 0.12);
 			} else if (raw > DRAWER_W) {
-				dragOffsetX = DRAWER_W + (raw - DRAWER_W) * 0.12;
+				dragOffsetX = DRAWER_W + Math.min(14, (raw - DRAWER_W) * 0.12);
 			} else {
 				dragOffsetX = raw;
 			}
@@ -631,13 +885,27 @@
 		const up = (ev: PointerEvent) => {
 			window.removeEventListener('pointermove', move);
 			window.removeEventListener('pointerup', up);
+			window.removeEventListener('pointercancel', up);
 			const dx = dragStartX - ev.clientX;
 			const dt = Math.max(1, performance.now() - dragStartTime);
 			const velocity = dx / dt; // px/ms (+ = flicked left to open, - = flicked right to close)
 			const finalW = dragOffsetX ?? dragStartW;
 			const moved = dragMoved;
+			const shouldDetach = controller ? !controller.stop() : false;
+			controller = null;
 			dragging = false;
 			dragOffsetX = null;
+			detachPeelX = 0;
+			if (shouldDetach) {
+				pinboardDetached = true;
+				sideTab = 'decision';
+				lastSideTab = 'decision';
+				notify('Pinboard detached — drag header back to sidebar to dock');
+				setTimeout(() => {
+					dragMoved = false;
+				}, 0);
+				return;
+			}
 			if (moved) {
 				const shouldOpen =
 					velocity > 0.35 ? true : velocity < -0.35 ? false : finalW >= DRAWER_W * 0.45;
@@ -654,6 +922,45 @@
 		};
 		window.addEventListener('pointermove', move);
 		window.addEventListener('pointerup', up);
+		window.addEventListener('pointercancel', up);
+	}
+
+	function startRedockDrag(e: PointerEvent) {
+		if (e.button !== 0) return;
+		const target = e.target as HTMLElement | null;
+		if (target?.closest('button')) return;
+		e.preventDefault();
+		window.getSelection()?.removeAllRanges();
+
+		let curX = e.clientX;
+		let curY = e.clientY;
+		floatingTab = 'redock';
+		const controller = createFloatingController({
+			startX: curX,
+			startY: curY,
+			startSnapped: false,
+			getCursor: () => ({ x: curX, y: curY })
+		});
+
+		const move = (ev: PointerEvent) => {
+			curX = ev.clientX;
+			curY = ev.clientY;
+		};
+		const up = () => {
+			window.removeEventListener('pointermove', move);
+			window.removeEventListener('pointerup', up);
+			window.removeEventListener('pointercancel', up);
+			const shouldDock = controller.stop();
+			if (shouldDock) {
+				pinboardDetached = false;
+				sideTab = 'pinboard';
+				lastSideTab = 'pinboard';
+				notify('Pinboard docked to sidebar');
+			}
+		};
+		window.addEventListener('pointermove', move);
+		window.addEventListener('pointerup', up);
+		window.addEventListener('pointercancel', up);
 	}
 
 	function notify(msg: string) {
@@ -881,6 +1188,97 @@
 		return () => mq.removeEventListener('change', onChange);
 	});
 
+	async function tryReclaimLock() {
+		if (!ship || !adapter.claimShip || reclaimingLock) return;
+		reclaimingLock = true;
+		try {
+			const res = await adapter.claimShip(ship.id);
+			if (res.mine) {
+				lastActivityAt = Date.now();
+				lastHeartbeatAt = Date.now();
+				lockLost = false;
+				lockHolder = null;
+				notify('Review lock reclaimed');
+			} else {
+				lockReason = 'taken';
+				lockHolder = res.holder;
+			}
+		} catch {
+			notify('Could not reach server to reclaim lock');
+		} finally {
+			reclaimingLock = false;
+		}
+	}
+
+	$effect(() => {
+		const shipId = ship?.id;
+		const claimFn = adapter.claimShip;
+		const releaseFn = adapter.releaseClaim;
+		if (!shipId || !claimFn || typeof window === 'undefined') return;
+
+		let cancelled = false;
+		lockLost = false;
+		lockHolder = null;
+		lockReason = 'idle';
+		lastActivityAt = Date.now();
+		lastHeartbeatAt = Date.now();
+
+		const acquire = async () => {
+			try {
+				const res = await claimFn(shipId);
+				if (cancelled) return;
+				if (!res.mine) {
+					lockReason = 'taken';
+					lockHolder = res.holder;
+					lockLost = true;
+				} else {
+					lastHeartbeatAt = Date.now();
+				}
+			} catch {
+				// network blip — retry on next tick
+			}
+		};
+		void acquire();
+
+		const onActivity = () => {
+			if (!lockLost) lastActivityAt = Date.now();
+		};
+		const events = ['pointerdown', 'keydown', 'scroll', 'wheel', 'touchstart'] as const;
+		for (const ev of events) {
+			window.addEventListener(ev, onActivity, { passive: true });
+		}
+
+		const timer = window.setInterval(() => {
+			if (cancelled || lockLost) return;
+			const now = Date.now();
+			if (now - lastActivityAt >= LOCK_IDLE_MS) {
+				lockReason = 'idle';
+				lockHolder = null;
+				lockLost = true;
+				void releaseFn?.(shipId);
+				return;
+			}
+			if (now - lastHeartbeatAt >= LOCK_HEARTBEAT_MS) {
+				void acquire();
+			}
+		}, 30_000);
+
+		const onUnload = () => {
+			void releaseFn?.(shipId);
+		};
+		window.addEventListener('beforeunload', onUnload);
+
+		return () => {
+			cancelled = true;
+			window.clearInterval(timer);
+			for (const ev of events) {
+				window.removeEventListener(ev, onActivity);
+			}
+			window.removeEventListener('beforeunload', onUnload);
+			void releaseFn?.(shipId);
+		};
+	});
+
 	$effect(() => {
 		if (typeof document !== 'undefined') document.documentElement.dataset.theme = theme;
 	});
@@ -993,8 +1391,153 @@
 	let liveDiffFrom = $state<string | undefined>(undefined);
 	let liveDiffTo = $state<string | undefined>(undefined);
 	let liveDiffLoading = $state(false);
+	type LiveCheckItem = {
+		id: string;
+		title: string;
+		summary: string;
+		status: 'pass' | 'warn' | 'fail';
+		targetTab: MainTabId;
+		targetHwSubTab?: 'viewer' | 'checks';
+	};
+	let liveCheckGroups = $derived.by(() => {
+		const groups: Array<{
+			id: CheckGroupId;
+			title: string;
+			items: LiveCheckItem[];
+			warns: number;
+			fails: number;
+		}> = [];
+
+		if (ship?.kind === 'hardware') {
+			const hwItems: LiveCheckItem[] = [];
+			const erc = liveErcReport ?? ship.ercReport;
+			if (erc) {
+				const err = erc.errors ?? 0;
+				const warn = erc.warnings ?? 0;
+				const info = (erc.violations ?? []).filter((v) => v.severity === 'info').length;
+				hwItems.push({
+					id: 'live-erc',
+					title: `ERC · ${erc.tool}`,
+					summary: `${err} error${err === 1 ? '' : 's'}, ${warn} warning${warn === 1 ? '' : 's'}${info > 0 ? `, ${info} info` : ''}`,
+					status: err > 0 ? 'fail' : warn > 0 ? 'warn' : 'pass',
+					targetTab: 'hardware',
+					targetHwSubTab: 'checks'
+				});
+			}
+			const drc = liveDrcReport ?? ship.drcReport;
+			if (drc) {
+				const err = drc.errors ?? 0;
+				const warn = drc.warnings ?? 0;
+				const info = (drc.violations ?? []).filter((v) => v.severity === 'info').length;
+				hwItems.push({
+					id: 'live-drc',
+					title: `DRC · ${drc.tool}`,
+					summary: `${err} error${err === 1 ? '' : 's'}, ${warn} warning${warn === 1 ? '' : 's'}${info > 0 ? `, ${info} info` : ''}`,
+					status: err > 0 ? 'fail' : warn > 0 ? 'warn' : 'pass',
+					targetTab: 'hardware',
+					targetHwSubTab: 'checks'
+				});
+			}
+			if (hwItems.length > 0) {
+				groups.push({
+					id: 'hardware',
+					title: 'Hardware',
+					items: hwItems,
+					warns: hwItems.filter((i) => i.status === 'warn').length,
+					fails: hwItems.filter((i) => i.status === 'fail').length
+				});
+			}
+
+			const parsedBom = liveBomCsv !== undefined ? parseBomCsv(liveBomCsv) : null;
+			const bomRows = parsedBom ? parsedBom.items : ship.bom;
+			const computed = bomRows.reduce((s, r) => s + (r.unitPrice ?? 0) * r.quantity, 0);
+			const declared = ship.bomTotalDeclared;
+			let bomStatus: 'pass' | 'warn' | 'fail' = 'pass';
+			let bomSummary = `${bomRows.length} part${bomRows.length === 1 ? '' : 's'} · Computed $${computed.toFixed(2)}`;
+			if (parsedBom?.broken) {
+				bomStatus = 'warn';
+				bomSummary = 'BOM.csv looks malformed — open BOM tab to map columns';
+			} else if (declared !== undefined) {
+				const diff = computed - declared;
+				const formattedDiff = `${diff >= 0 ? '+' : '-'}$${Math.abs(diff).toFixed(2)}`;
+				bomSummary = `Computed $${computed.toFixed(2)} vs declared $${declared.toFixed(2)} (${formattedDiff})`;
+				if (Math.abs(diff) > 5) bomStatus = 'warn';
+			}
+			groups.push({
+				id: 'bom',
+				title: 'BOM & Costs',
+				items: [
+					{
+						id: 'live-bom',
+						title: parsedBom ? 'BOM.csv (live)' : 'Cost Match',
+						summary: bomSummary,
+						status: bomStatus,
+						targetTab: 'bom'
+					}
+				],
+				warns: bomStatus === 'warn' ? 1 : 0,
+				fails: 0
+			});
+		}
+
+		const repoItems: LiveCheckItem[] = [];
+		if (liveDiffCommits.length > 0 || liveDiffFiles !== null) {
+			const changed = liveDiffFiles?.length ?? 0;
+			repoItems.push({
+				id: 'live-diff',
+				title: 'Git Diff',
+				summary: `${liveDiffCommits.length} commit${liveDiffCommits.length === 1 ? '' : 's'} loaded · ${changed} file${changed === 1 ? '' : 's'} changed`,
+				status: 'pass',
+				targetTab: 'diff'
+			});
+		}
+		repoItems.push({
+			id: 'live-past',
+			title: 'Past Projects',
+			summary:
+				pastProjects.length === 0
+					? 'No other ships found for this maker'
+					: `${pastProjects.length} prior ship${pastProjects.length === 1 ? '' : 's'} found`,
+			status: 'pass',
+			targetTab: 'history'
+		});
+		groups.push({
+			id: 'repo',
+			title: 'Repository & History',
+			items: repoItems,
+			warns: 0,
+			fails: 0
+		});
+
+		return groups;
+	});
+	let liveChecksCount = $derived(liveCheckGroups.reduce((s, g) => s + g.items.length, 0));
+
 	let liveDiffError = $state<string | null>(null);
 	let liveDiffShipId = '';
+	let failedPastCovers = $state<Record<string, boolean>>({});
+	let spacesModalOpen = $state(false);
+	let spacesTab = $state<'quickstart' | 'instance' | 'tips'>('quickstart');
+	let spacesCopied = $state(false);
+
+	function portalBody(node: HTMLElement) {
+		document.body.appendChild(node);
+		return {
+			destroy() {
+				node.remove();
+			}
+		};
+	}
+
+	function copySpacesCmd(cmd: string) {
+		navigator.clipboard?.writeText(cmd).then(() => {
+			spacesCopied = true;
+			notify('Copied command to clipboard');
+			setTimeout(() => {
+				spacesCopied = false;
+			}, 1600);
+		}).catch(() => {});
+	}
 
 	function parseGitHubPatch(patch?: string): import('@urtk/types').DiffFile['hunks'] {
 		if (!patch) return [];
@@ -1443,6 +1986,7 @@
 		submitting = true;
 		await adapter.submitDecision(ship.id, {
 			outcome: finalOutcome,
+			returnSeverity: finalOutcome === 'changes_requested' ? returnSeverity : undefined,
 			approvedHours:
 				finalOutcome === 'approved' || finalOutcome === 'approved_with_hours_cut'
 					? approvedNum
@@ -1671,10 +2215,11 @@
 		class="workbench"
 		class:drawer-open={sideTab !== null || dragOffsetX !== null}
 		class:is-dragging={dragging}
+		class:is-redocking={floatingTab !== null}
 		style="--drawer-w: {Math.max(0, Math.min(DRAWER_W, effectiveDrawerW))}px; --drawer-tx: {DRAWER_W - effectiveDrawerW}px;"
 	>
 		<!-- Spacious main tabbed content (expands to ~100% when sidebar is collapsed) -->
-		<main class="main-col">
+		<main class="main-col" class:is-hidden-by-pb={pinboardDetached && Boolean(ship)}>
 			{#if loading || !ship}
 				<div class="loading">Loading…</div>
 			{:else}
@@ -1713,7 +2258,7 @@
 				<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 			<div
 				class="pane-scroll"
-				class:hw-flush={activeTab === 'hardware' || activeTab === 'diff'}
+				class:hw-flush={activeTab === 'hardware' || activeTab === 'diff' || (activeTab === 'code' && Boolean(ship.repoUrl?.includes('github.com/')))}
 				role="region"
 				aria-label="Evidence viewer"
 				onmouseup={handleSelection}
@@ -2136,21 +2681,190 @@
 										: undefined}
 								/>
 							{:else if activeTab === 'code'}
-								<div class="code-split">
-									<div class="tray tree-tray">
-										<header class="tray-head"><span class="mono-label">Files</span></header>
-										<div class="tree-inner">
-											<FileTree
-												nodes={ship.files}
-												selectedPath={selectedFile?.path ?? ''}
-												onSelect={(f) => (selectedFile = f)}
-											/>
+								{@const codeRepoMatch = ship.repoUrl?.match(/github\.com\/([^/]+\/[^/]+?)(?:\.git|\/|$)/i)}
+								{#if codeRepoMatch}
+									{@const repoSlug = codeRepoMatch[1]}
+									{@const cloneUrl = `https://github.com/${repoSlug}.git`}
+									<div class="code-ide-wrap">
+										<iframe
+											class="code-ide-frame"
+											src="https://github1s.com/{repoSlug}"
+											title="VS Code viewer for {repoSlug}"
+											allow="clipboard-read; clipboard-write"
+										></iframe>
+										<button
+											type="button"
+											class="code-spaces-fab"
+											onclick={() => {
+												spacesTab = 'quickstart';
+												spacesModalOpen = true;
+											}}
+											title="How to open and run this repo in Hack Club Spaces"
+										>
+											<span>Open in Spaces</span>
+											<ArrowSquareOut size={12} weight="regular" />
+										</button>
+									</div>
+									{#if spacesModalOpen}
+										{@const repoName = repoSlug.split('/')[1] ?? repoSlug}
+										{@const quickCmd = `git clone ${cloneUrl} && cd ${repoName}`}
+										<!-- svelte-ignore a11y_click_events_have_key_events -->
+										<!-- svelte-ignore a11y_no_static_element_interactions -->
+										<div
+											class="spaces-backdrop"
+											use:portalBody
+											onclick={() => (spacesModalOpen = false)}
+										>
+											<div
+												class="spaces-modal"
+												onclick={(e) => e.stopPropagation()}
+												role="dialog"
+												aria-modal="true"
+												aria-label="Hack Club Spaces setup guide"
+												tabindex="-1"
+											>
+												<header class="spaces-head">
+													<div class="spaces-head-text">
+														<strong>Open in Hack Club Spaces</strong>
+														<span class="spaces-sub"><code>{repoSlug}</code></span>
+													</div>
+													<button
+														type="button"
+														class="spaces-close"
+														onclick={() => (spacesModalOpen = false)}
+														aria-label="Close guide"
+													>
+														<X size={15} weight="bold" />
+													</button>
+												</header>
+
+												<div class="spaces-tabs" role="tablist" aria-label="Spaces guide sections">
+													<button
+														type="button"
+														role="tab"
+														aria-selected={spacesTab === 'quickstart'}
+														class="spaces-tab"
+														class:active={spacesTab === 'quickstart'}
+														onclick={() => (spacesTab = 'quickstart')}
+													>
+														Clone &amp; Run
+													</button>
+													<button
+														type="button"
+														role="tab"
+														aria-selected={spacesTab === 'instance'}
+														class="spaces-tab"
+														class:active={spacesTab === 'instance'}
+														onclick={() => (spacesTab = 'instance')}
+													>
+														Setup Instance
+													</button>
+													<button
+														type="button"
+														role="tab"
+														aria-selected={spacesTab === 'tips'}
+														class="spaces-tab"
+														class:active={spacesTab === 'tips'}
+														onclick={() => (spacesModalOpen = true, (spacesTab = 'tips'))}
+													>
+														Review Tips
+													</button>
+												</div>
+
+												<div class="spaces-body">
+													{#if spacesTab === 'quickstart'}
+														<p class="spaces-lead">
+															Once your Space terminal is ready, paste this single command to clone and open the repository:
+														</p>
+														<div class="spaces-cmd-box">
+															<code class="spaces-cmd">{quickCmd}</code>
+															<button
+																type="button"
+																class="spaces-copy-btn"
+																onclick={() => copySpacesCmd(quickCmd)}
+															>
+																{#if spacesCopied}
+																	<Check size={12} weight="bold" />
+																	<span>Copied</span>
+																{:else}
+																	<span>Copy</span>
+																{/if}
+															</button>
+														</div>
+														<ol class="spaces-steps">
+															<li>Click <strong>Launch Spaces</strong> below to open <code>spaces.hackclub.com</code>.</li>
+															<li>Open or create a workspace and focus its integrated terminal.</li>
+															<li>Paste the command above and press Enter.</li>
+															<li>Run <code>code .</code> (or use the Explorer sidebar) to browse the cloned files.</li>
+														</ol>
+													{:else if spacesTab === 'instance'}
+														<p class="spaces-lead">
+															First time using Hack Club Spaces? Spin up a fresh container in under a minute:
+														</p>
+														<ol class="spaces-steps">
+															<li>Open <code>spaces.hackclub.com</code> and sign in with your Hack Club / Slack account.</li>
+															<li>Create a <strong>new Space</strong> and pick a base runtime (Node, Python, Rust, or blank Linux container).</li>
+															<li>Wait for the browser IDE and terminal to finish initializing.</li>
+															<li>Switch back to the <strong>Clone &amp; Run</strong> tab here and paste the clone command into the terminal.</li>
+														</ol>
+														<div class="spaces-note">
+															Note: <code>spaces.hackclub.com</code> blocks iframe embedding (<code>frame-ancestors 'none'</code>), so it opens in its own browser tab alongside URTK.
+														</div>
+													{:else}
+														<p class="spaces-lead">
+															Quick checks to run inside your Space once the repo is cloned:
+														</p>
+														<ul class="spaces-steps">
+															{#if ship.kind === 'hardware'}
+																<li>Inspect <code>README.md</code>, <code>JOURNAL.md</code>, and BOM files directly in the editor.</li>
+																<li>Check if fabrication files (Gerbers, STEP, PDF schematics) match the latest commit.</li>
+																<li>If there's firmware, install dependencies and run a quick build check before approving.</li>
+															{:else}
+																<li>Check <code>README.md</code> for install/run instructions and verify they actually work.</li>
+																<li>Run the project's test suite or build script to confirm no broken imports or missing files.</li>
+																<li>Review git log briefly (<code>git log --oneline -n 15</code>) to cross-check devlog claims.</li>
+															{/if}
+														</ul>
+														<div class="spaces-note">
+															Remember: untrusted repos can run arbitrary scripts during install — inspect <code>package.json</code> / Makefiles before executing.
+														</div>
+													{/if}
+												</div>
+
+												<footer class="spaces-foot">
+													<button type="button" class="code-btn" onclick={() => (spacesModalOpen = false)}>
+														Close
+													</button>
+													<a
+														class="code-btn primary"
+														href="https://spaces.hackclub.com"
+														target="_blank"
+														rel="noreferrer noopener"
+													>
+														<span>Launch Spaces</span>
+														<ArrowSquareOut size={12} weight="regular" />
+													</a>
+												</footer>
+											</div>
+										</div>
+									{/if}
+								{:else}
+									<div class="code-split">
+										<div class="tray tree-tray">
+											<header class="tray-head"><span class="mono-label">Files</span></header>
+											<div class="tree-inner">
+												<FileTree
+													nodes={ship.files}
+													selectedPath={selectedFile?.path ?? ''}
+													onSelect={(f) => (selectedFile = f)}
+												/>
+											</div>
+										</div>
+										<div class="editor-pane">
+											<CodeViewer file={selectedFile} />
 										</div>
 									</div>
-									<div class="editor-pane">
-										<CodeViewer file={selectedFile} />
-									</div>
-								</div>
+								{/if}
 							{:else if activeTab === 'bom'}
 								<BomTable
 									items={ship.bom}
@@ -2159,42 +2873,97 @@
 									sourceUrl={liveBomUrl}
 								/>
 							{:else if activeTab === 'history'}
-								<section class="tray">
-									<header class="tray-head">
-										<span class="mono-label">Other Projects · {ship.makerName}</span>
-										<span class="mono-muted num">{pastProjects.length}</span>
+								{@const totalPastHours = pastProjects.reduce((sum, p) => sum + (p.totalHoursApproved || 0), 0)}
+								{@const uniquePrograms = [...new Set(pastProjects.map((p) => p.program).filter(Boolean))]}
+								<section class="past-wrap">
+									<header class="past-head">
+										<div class="past-head-left">
+											<span class="past-title">Past Projects</span>
+											<span class="past-sub">{ship.makerName}</span>
+										</div>
+										<div class="past-stats num">
+											<span class="past-stat"><strong>{pastProjects.length}</strong> project{pastProjects.length === 1 ? '' : 's'}</span>
+											{#if totalPastHours > 0}
+												<span class="past-dot">·</span>
+												<span class="past-stat"><strong>{formatHours(totalPastHours)}</strong> approved</span>
+											{/if}
+											{#if uniquePrograms.length > 0}
+												<span class="past-dot">·</span>
+												<span class="past-stat"><strong>{uniquePrograms.length}</strong> program{uniquePrograms.length === 1 ? '' : 's'}</span>
+											{/if}
+										</div>
 									</header>
-									<div class="inner">
-										{#if pastProjects.length === 0}
-											<div class="empty-pad">No other projects on record.</div>
-										{:else}
+
+									{#if pastProjects.length === 0}
+										<div class="empty-pad past-empty">No other projects on record.</div>
+									{:else}
+										<div class="past-grid">
 											{#each pastProjects as p (p.id)}
-												<div class="past-row">
-													<div class="past-top">
-														{#if p.repoUrl}
-															<a class="past-link" href={p.repoUrl} target="_blank" rel="noreferrer noopener">
-																<strong>{p.name}</strong>
-																<ArrowSquareOut size={12} weight="regular" />
-															</a>
-														{:else}
-															<strong>{p.name}</strong>
+												{@const showCover = Boolean(p.screenshotUrl && !failedPastCovers[p.id])}
+												<article class="past-card">
+													{#if showCover}
+														<button
+															type="button"
+															class="past-cover-btn"
+															onclick={() => openCoverModal(p.screenshotUrl!, p.name)}
+															title="Expand cover image"
+														>
+															<img
+																src={p.screenshotUrl}
+																alt="{p.name} cover"
+																loading="lazy"
+																onerror={() => {
+																	failedPastCovers = { ...failedPastCovers, [p.id]: true };
+																}}
+															/>
+															{#if p.program}
+																<span class="past-cover-chip">{p.program}</span>
+															{/if}
+														</button>
+													{/if}
+													<div class="past-card-body">
+														<div class="past-card-top">
+															<h3 class="past-card-name">{p.name}</h3>
+															<span class="badge ok">{p.lastStatus.replaceAll('_', ' ')}</span>
+														</div>
+														{#if !showCover && (p.program || p.kind)}
+															<div class="past-chips">
+																<span class="chip">{p.program ?? p.kind}</span>
+															</div>
 														{/if}
-														{#if p.program}
-															<span class="chip">{p.program}</span>
-														{:else}
-															<span class="chip">{p.kind}</span>
+														{#if p.reviewerNote}
+															<p class="past-card-desc">{p.reviewerNote}</p>
 														{/if}
-														<span class="badge ok">{p.lastStatus.replaceAll('_', ' ')}</span>
-														{#if p.lastReviewedAt}
-															<span class="past-date">{formatJournalDate(p.lastReviewedAt)}</span>
-														{/if}
-														<span class="num hours-end">{formatHours(p.totalHoursApproved)}</span>
+														<footer class="past-card-foot">
+															<div class="past-meta num">
+																<span class="past-hours">
+																	<Clock size={12} weight="regular" />
+																	<span>{formatHours(p.totalHoursApproved)}</span>
+																</span>
+																{#if p.lastReviewedAt}
+																	<span class="past-date">{formatJournalDate(p.lastReviewedAt)}</span>
+																{/if}
+															</div>
+															<div class="past-actions">
+																{#if p.demoUrl && p.demoUrl !== p.repoUrl}
+																	<a class="past-act" href={p.demoUrl} target="_blank" rel="noreferrer noopener">
+																		<span>Demo</span>
+																		<ArrowSquareOut size={11} weight="regular" />
+																	</a>
+																{/if}
+																{#if p.repoUrl}
+																	<a class="past-act" href={p.repoUrl} target="_blank" rel="noreferrer noopener">
+																		<span>Repo</span>
+																		<ArrowSquareOut size={11} weight="regular" />
+																	</a>
+																{/if}
+															</div>
+														</footer>
 													</div>
-													{#if p.reviewerNote}<p class="past-note">{p.reviewerNote}</p>{/if}
-												</div>
+												</article>
 											{/each}
-										{/if}
-									</div>
+										</div>
+									{/if}
 								</section>
 							{/if}
 						</div>
@@ -2203,6 +2972,133 @@
 				</div>
 			{/if}
 		</main>
+
+		{#if ship}
+			<section
+				class="detached-pinboard-full"
+				class:is-open={pinboardDetached}
+				aria-label="Pinboard"
+				aria-hidden={!pinboardDetached}
+			>
+				<!-- svelte-ignore a11y_no_static_element_interactions -->
+				<header
+					class="detached-pb-head"
+					onpointerdown={startRedockDrag}
+					title="Drag toward right sidebar to dock back"
+				>
+					<div class="detached-pb-title">
+						<HackClubIcon glyph="pin" size={13} />
+						<span>Pinboard</span>
+						{#if pins.length > 0}
+							<span class="head-count num">{pins.length}</span>
+						{/if}
+					</div>
+					<div class="detached-pb-actions">
+						<span class="detached-pb-hint">Drag right to dock</span>
+						<button
+							type="button"
+							class="detached-dock-btn"
+							onclick={() => {
+								pinboardDetached = false;
+								sideTab = 'pinboard';
+								lastSideTab = 'pinboard';
+							}}
+							title="Dock Pinboard back to right sidebar"
+						>
+							<span>Dock</span>
+							<CaretRight size={12} weight="bold" />
+						</button>
+					</div>
+				</header>
+				<div class="detached-pb-body">
+					<PinBoard
+						{pins}
+						textureUrl={pinboardTextureUrl}
+						{editingPinId}
+						wide
+						onRemove={removePin}
+						onUpdateNote={updatePinNote}
+						onEndEdit={() => (editingPinId = null)}
+						onJump={(tab, quote) => {
+							pinboardDetached = false;
+							jumpToPin(tab, quote);
+						}}
+					/>
+				</div>
+			</section>
+		{/if}
+
+		{#if floatingTab === 'detach' && !floatingSnapped && floatingX < (railSlotEl?.getBoundingClientRect().left ?? window.innerWidth) - 8}
+			<div class="dock-ghost" aria-hidden="true">
+				<span>Release to open Pinboard in main area</span>
+			</div>
+		{/if}
+		{#if floatingTab !== null}
+			{@const m = floatingMag}
+			{@const rRight = +(11 * (1 - m)).toFixed(2)}
+			{@const rot = +(-90 * m).toFixed(2)}
+			{@const earScale = Math.max(0, Math.min(1, (m - 0.78) / 0.22))}
+			{@const sideBorderOp = Math.max(0, 1 - earScale)}
+			{@const bottomBorderOp = Math.max(0, 1 - m * 1.4)}
+			{@const iconT = Math.min(1, m * 1.25)}
+			{@const iconEase = 1 - Math.pow(1 - iconT, 2)}
+			{@const arcY = +(-Math.sin(iconT * Math.PI) * 13).toFixed(2)}
+			{@const labelShift = +(-18 * iconEase).toFixed(2)}
+			{@const iconShift = +(56 * iconEase).toFixed(2)}
+			{@const iconRot = +(90 * iconEase).toFixed(2)}
+			{@const pillH = +(36 + 2 * m).toFixed(2)}
+			{@const sideBorder = sideBorderOp >= 0.99 ? 'var(--color-frame-border)' : sideBorderOp <= 0.01 ? 'transparent' : `color-mix(in srgb, var(--color-frame-border) ${Math.round(sideBorderOp * 100)}%, transparent)`}
+			{@const bottomBorder = bottomBorderOp >= 0.99 ? 'var(--color-frame-border)' : bottomBorderOp <= 0.01 ? 'transparent' : `color-mix(in srgb, var(--color-frame-border) ${Math.round(bottomBorderOp * 100)}%, transparent)`}
+			<div
+				class="floating-tear-tab"
+				style="
+					left: {floatingX}px;
+					top: {floatingY}px;
+					width: {pbSlotH}px;
+					height: {pillH}px;
+					transform: translate(-50%, -50%) rotate({rot}deg);
+					border-radius: 11px 11px {rRight}px {rRight}px;
+					border-left-color: {sideBorder};
+					border-right-color: {sideBorder};
+					border-bottom-color: {bottomBorder};
+					box-shadow: 0 {+(10 * (1 - m)).toFixed(1)}px {+(26 * (1 - m)).toFixed(1)}px rgba(0, 0, 0, {+(0.22 * (1 - m)).toFixed(3)});
+				"
+				aria-hidden="true"
+			>
+				{#if earScale > 0.01}
+					<!-- Exact .ear geometry rotated into pill coords (viewBox 22x37):
+					     x=0 is 11px inside tab, x=11 is tab edge, x=22 is 11px outside tab;
+					     y=0.5 is outer visual-left border, y=35.5 is flush drawer wall -->
+					<svg
+						class="ft-ear ft-ear-top"
+						viewBox="0 0 22 37"
+						fill="none"
+						style="transform: scaleX({earScale.toFixed(3)});"
+						aria-hidden="true"
+					>
+						<path d="M 22 35.5 C 14.8 35.5, 11 31.7, 11 24.5 L 11 11.5 C 11 4.3, 7.2 0.5, 0 0.5 L 0 37 L 22 37 Z" fill="var(--color-surface)" />
+						<path d="M 22 35.5 C 14.8 35.5, 11 31.7, 11 24.5 L 11 11.5 C 11 4.3, 7.2 0.5, 0 0.5" stroke="var(--color-frame-border)" stroke-width="1" />
+					</svg>
+					<svg
+						class="ft-ear ft-ear-bottom"
+						viewBox="0 0 22 37"
+						fill="none"
+						style="transform: scaleX({(-earScale).toFixed(3)});"
+						aria-hidden="true"
+					>
+						<path d="M 22 35.5 C 14.8 35.5, 11 31.7, 11 24.5 L 11 11.5 C 11 4.3, 7.2 0.5, 0 0.5 L 0 37 L 22 37 Z" fill="var(--color-surface)" />
+						<path d="M 22 35.5 C 14.8 35.5, 11 31.7, 11 24.5 L 11 11.5 C 11 4.3, 7.2 0.5, 0 0.5" stroke="var(--color-frame-border)" stroke-width="1" />
+					</svg>
+				{/if}
+				<span
+					class="ft-icon"
+					style="transform: translate({iconShift}px, {arcY}px) rotate({iconRot}deg);"
+				>
+					<HackClubIcon glyph="pin" size={14} />
+				</span>
+				<span class="ft-label" style="transform: translateX({labelShift}px);">Pinboard</span>
+			</div>
+		{/if}
 
 		<!-- Right-edge slide-out drawer seamlessly molded into the unified outer window shell -->
 		<div class="drawer-dock" class:open={sideTab !== null || (dragOffsetX !== null && dragOffsetX > CLOSED_RAIL_W)} class:is-dragging={dragging}>
@@ -2216,17 +3112,21 @@
 				></div>
 
 				<!-- Physical folder tabs attached flush to the LEFT edge -->
-				<nav class="folder-rail" aria-label="Sidebar sections">
+				<nav
+					class="folder-rail"
+					aria-label="Sidebar sections"
+					bind:this={railSlotEl}
+				>
 					<button
 						type="button"
 						class="folder-tab"
-						class:active={(sideTab ?? lastSideTab) === 'decision'}
+						class:active={(sideTab ?? lastSideTab) === 'decision' && !(floatingTab === 'redock' && floatingSnapped)}
 						class:is-dormant={sideTab === null}
 						onpointerdown={(e) => startDrawerDrag(e, 'decision')}
 						onclick={() => toggleSide('decision')}
 						title="Decision (D) — drag to open/close"
 					>
-						{#if (sideTab ?? lastSideTab) === 'decision'}
+						{#if (sideTab ?? lastSideTab) === 'decision' && !(floatingTab === 'redock' && floatingSnapped)}
 							<svg class="ear top" viewBox="0 0 37 22" fill="none" aria-hidden="true">
 								<path d="M 35.5 0 C 35.5 7.2, 31.7 11, 24.5 11 L 11.5 11 C 4.3 11, 0.5 14.8, 0.5 22 L 37 22 L 37 0 Z" fill="var(--tab-bg)" />
 								<path d="M 35.5 0 C 35.5 7.2, 31.7 11, 24.5 11 L 11.5 11 C 4.3 11, 0.5 14.8, 0.5 22" stroke="var(--tab-border)" stroke-width="1" />
@@ -2240,37 +3140,47 @@
 						<span class="v-label">Decision</span>
 					</button>
 
-					<button
-						type="button"
-						class="folder-tab pin-tab"
-						class:active={(sideTab ?? lastSideTab) === 'pinboard'}
-						class:is-dormant={sideTab === null}
-						onpointerdown={(e) => startDrawerDrag(e, 'pinboard')}
-						onclick={() => toggleSide('pinboard')}
-						title="Pinboard (P) — drag to open/close"
+					<div
+						class="pb-slot"
+						class:is-collapsed={(pinboardDetached || floatingTab !== null) && !floatingSnapped}
+						class:is-ghost={pinboardDetached || floatingTab !== null}
+						style="--pb-h: {pbSlotH}px;"
 					>
-						{#if (sideTab ?? lastSideTab) === 'pinboard'}
-							<svg class="ear top" viewBox="0 0 37 22" fill="none" aria-hidden="true">
-								<path d="M 35.5 0 C 35.5 7.2, 31.7 11, 24.5 11 L 11.5 11 C 4.3 11, 0.5 14.8, 0.5 22 L 37 22 L 37 0 Z" fill="var(--tab-bg)" />
-								<path d="M 35.5 0 C 35.5 7.2, 31.7 11, 24.5 11 L 11.5 11 C 4.3 11, 0.5 14.8, 0.5 22" stroke="var(--tab-border)" stroke-width="1" />
-							</svg>
-							<svg class="ear bottom" viewBox="0 0 37 22" fill="none" aria-hidden="true">
-								<path d="M 35.5 0 C 35.5 7.2, 31.7 11, 24.5 11 L 11.5 11 C 4.3 11, 0.5 14.8, 0.5 22 L 37 22 L 37 0 Z" fill="var(--tab-bg)" />
-								<path d="M 35.5 0 C 35.5 7.2, 31.7 11, 24.5 11 L 11.5 11 C 4.3 11, 0.5 14.8, 0.5 22" stroke="var(--tab-border)" stroke-width="1" />
-							</svg>
-						{/if}
-						<HackClubIcon glyph="pin" size={14} />
-						<span class="v-label">Pinboard</span>
-						{#if pins.length > 0}
-							{#key pins.length}
-								<span class="v-badge num t-num-pop">{pins.length}</span>
-							{/key}
-						{/if}
-					</button>
+						<button
+							type="button"
+							class="folder-tab pin-tab"
+							class:active={(sideTab ?? lastSideTab) === 'pinboard' || floatingTab === 'redock'}
+							class:is-dormant={sideTab === null && !(floatingTab === 'redock' && floatingSnapped)}
+							class:is-peeling={detachPeelX < 0}
+							style={detachPeelX < 0 ? `--detach-x: ${detachPeelX}px;` : undefined}
+							bind:this={pinTabEl}
+							onpointerdown={(e) => startDrawerDrag(e, 'pinboard')}
+							onclick={() => toggleSide('pinboard')}
+							title="Pinboard (P) — drag left past sidebar limit to detach"
+						>
+							{#if ((sideTab ?? lastSideTab) === 'pinboard' || (floatingTab === 'redock' && floatingSnapped)) && detachPeelX === 0}
+								<svg class="ear top" viewBox="0 0 37 22" fill="none" aria-hidden="true">
+									<path d="M 35.5 0 C 35.5 7.2, 31.7 11, 24.5 11 L 11.5 11 C 4.3 11, 0.5 14.8, 0.5 22 L 37 22 L 37 0 Z" fill="var(--tab-bg)" />
+									<path d="M 35.5 0 C 35.5 7.2, 31.7 11, 24.5 11 L 11.5 11 C 4.3 11, 0.5 14.8, 0.5 22" stroke="var(--tab-border)" stroke-width="1" />
+								</svg>
+								<svg class="ear bottom" viewBox="0 0 37 22" fill="none" aria-hidden="true">
+									<path d="M 35.5 0 C 35.5 7.2, 31.7 11, 24.5 11 L 11.5 11 C 4.3 11, 0.5 14.8, 0.5 22 L 37 22 L 37 0 Z" fill="var(--tab-bg)" />
+									<path d="M 35.5 0 C 35.5 7.2, 31.7 11, 24.5 11 L 11.5 11 C 4.3 11, 0.5 14.8, 0.5 22" stroke="var(--tab-border)" stroke-width="1" />
+								</svg>
+							{/if}
+							<HackClubIcon glyph="pin" size={14} />
+							<span class="v-label">Pinboard</span>
+							{#if pins.length > 0}
+								{#key pins.length}
+									<span class="v-badge num t-num-pop">{pins.length}</span>
+								{/key}
+							{/if}
+						</button>
+					</div>
 
 					<button
 						type="button"
-						class="folder-tab"
+						class="folder-tab checks-rail-tab"
 						class:active={(sideTab ?? lastSideTab) === 'checks'}
 						class:is-dormant={sideTab === null}
 						onpointerdown={(e) => startDrawerDrag(e, 'checks')}
@@ -2345,7 +3255,17 @@
 
 				{#if ship}
 					<div class="drawer-content" class:is-closed={sideTab === null && !dragging} aria-hidden={sideTab === null}>
-						<header class="drawer-head">
+						<!-- svelte-ignore a11y_no_static_element_interactions -->
+						<header
+							class="drawer-head"
+							class:is-detachable={(sideTab ?? lastSideTab) === 'pinboard'}
+							onpointerdown={(e) => {
+								if ((sideTab ?? lastSideTab) === 'pinboard' && !(e.target as HTMLElement | null)?.closest('button')) {
+									startDrawerDrag(e, 'pinboard');
+								}
+							}}
+							title={(sideTab ?? lastSideTab) === 'pinboard' ? 'Drag left past sidebar limit to detach into main view' : undefined}
+						>
 							{#key sideTab ?? lastSideTab}
 								<div class="drawer-title side-swap {sideDir === 'down' ? 'from-below' : 'from-above'}">
 									{#if sideTab === 'pinboard'}
@@ -2359,7 +3279,7 @@
 									{:else if sideTab === 'checks'}
 										<HackClubIcon glyph="flag" size={14} />
 										<span>Checks &amp; Flags</span>
-										<span class="head-count num">{preChecks.length + flags.length}</span>
+										<span class="head-count num">{liveChecksCount + flags.length}</span>
 									{:else if sideTab === 'reviews'}
 										<ClockCounterClockwise size={15} weight="duotone" />
 										<span>Past Reviews</span>
@@ -2476,7 +3396,7 @@
 								</div>
 							{:else if sideTab === 'checks'}
 								<div class="rail-inner">
-									{#each checkGroups as group (group.id)}
+									{#each liveCheckGroups as group (group.id)}
 										<section class="tray">
 											<header class="tray-head">
 												<span class="sec-title icon-inline">
@@ -2501,13 +3421,21 @@
 											</header>
 											<div class="inner list-inner">
 												{#each group.items as pc (pc.id)}
-													<div class="pc-row">
+													<button
+														type="button"
+														class="pc-row pc-row-btn"
+														onclick={() => {
+															if (pc.targetHwSubTab) hwSubTab = pc.targetHwSubTab;
+															selectTab(pc.targetTab);
+														}}
+														title="Open {pc.title}"
+													>
 														<span class="halo-dot {pc.status}"></span>
 														<div class="pc-body">
-															<span class="pc-key">{formatCheckTitle(pc.checkKey)}</span>
+															<span class="pc-key">{pc.title}</span>
 															<span class="pc-sum">{pc.summary}</span>
 														</div>
-													</div>
+													</button>
 												{/each}
 											</div>
 										</section>
@@ -2798,6 +3726,34 @@
 				{/if}
 			</p>
 
+			{#if pendingOutcome === 'changes_requested'}
+				<div class="return-sev-box" role="radiogroup" aria-label="Change size">
+					<span class="return-sev-lbl">Change size</span>
+					<div class="return-sev-pills">
+						{#each [
+							{ id: 'low', label: 'Low', hint: 'Quick fix (image, link, typo)' },
+							{ id: 'medium', label: 'Medium', hint: 'Small BOM, README, or detail fixes' },
+							{ id: 'high', label: 'High', hint: 'Major rework or missing core work' }
+						] as opt (opt.id)}
+							<button
+								type="button"
+								class="return-sev-pill t-press"
+								class:active={returnSeverity === opt.id}
+								class:is-low={opt.id === 'low'}
+								class:is-med={opt.id === 'medium'}
+								class:is-high={opt.id === 'high'}
+								role="radio"
+								aria-checked={returnSeverity === opt.id}
+								onclick={() => (returnSeverity = opt.id as ReturnSeverity)}
+							>
+								<strong>{opt.label}</strong>
+								<span>{opt.hint}</span>
+							</button>
+						{/each}
+					</div>
+				</div>
+			{/if}
+
 			<div class="confirm-summary">
 				<div class="cs-col cs-left">
 					<div class="cs-item cs-fill">
@@ -2844,6 +3800,54 @@
 					onclick={confirmPendingDecision}
 				>
 					Confirm <kbd>↵</kbd>
+				</button>
+			</div>
+		</div>
+	</div>
+{/if}
+
+{#if lockLost && ship}
+	<div class="confirm-backdrop" role="presentation">
+		<div
+			class="confirm-modal t-modal"
+			role="alertdialog"
+			aria-modal="true"
+			aria-labelledby="urtk-lock-title"
+		>
+			<div class="confirm-icon warn" aria-hidden="true">
+				<Warning size={20} weight="duotone" />
+			</div>
+
+			<h2 id="urtk-lock-title" class="confirm-title">
+				{#if lockReason === 'taken'}
+					Review lock taken
+				{:else}
+					Review lock removed
+				{/if}
+			</h2>
+
+			<p class="confirm-desc">
+				{#if lockReason === 'taken'}
+					<strong>{lockHolder || 'Another reviewer'}</strong> is currently reviewing
+					<strong>{ship.projectName}</strong>. You can try reclaiming the lock once it's released,
+					or return to the queue.
+				{:else}
+					Your lock on <strong>{ship.projectName}</strong> was removed after 30 minutes of
+					inactivity. You can try to get it back, though someone else may already be reviewing it.
+				{/if}
+			</p>
+
+			<div class="confirm-actions">
+				<a class="confirm-cancel t-press" href="/queue" style="text-decoration: none;">
+					Back to queue
+				</a>
+				<button
+					type="button"
+					class="confirm-go warn t-press"
+					disabled={reclaimingLock}
+					onclick={tryReclaimLock}
+				>
+					{reclaimingLock ? 'Checking…' : 'Try to reclaim'}
 				</button>
 			</div>
 		</div>
@@ -2916,22 +3920,21 @@
 						<span class="pr-stat-val">{pastPassLabel(pr.pass)}</span>
 					</div>
 				{/if}
-				{#if pr.loggedHours !== undefined}
-					<div class="pr-stat">
-						<span class="pr-stat-lbl">Logged</span>
-						<span class="pr-stat-val">{formatHours(pr.loggedHours)}</span>
-					</div>
-				{/if}
-				{#if (pr.outcome === 'approved' || pr.outcome === 'approved_with_hours_cut') && pr.approvedHours !== undefined}
-					<div class="pr-stat">
-						<span class="pr-stat-lbl">Approved</span>
-						<span class="pr-stat-val">{formatHours(pr.approvedHours)}</span>
-					</div>
-				{/if}
-				{#if prCut > 0}
-					<div class="pr-stat warn">
-						<span class="pr-stat-lbl">Hours cut</span>
-						<span class="pr-stat-val">−{formatHours(prCut)}</span>
+				{#if pr.loggedHours !== undefined || ((pr.outcome === 'approved' || pr.outcome === 'approved_with_hours_cut') && pr.approvedHours !== undefined)}
+					<div class="pr-stat" class:warn={prCut > 0}>
+						<span class="pr-stat-lbl">Hours</span>
+						<span class="pr-stat-val pr-hours-inline">
+							{#if prCut > 0 && pr.loggedHours !== undefined && pr.approvedHours !== undefined}
+								<span class="pr-h-old">{formatHours(pr.loggedHours)}</span>
+								<span class="pr-h-arrow">→</span>
+								<span>{formatHours(pr.approvedHours)}</span>
+								<span class="pr-h-cut">(−{formatHours(prCut)})</span>
+							{:else if (pr.outcome === 'approved' || pr.outcome === 'approved_with_hours_cut') && pr.approvedHours !== undefined}
+								{formatHours(pr.approvedHours)}
+							{:else if pr.loggedHours !== undefined}
+								{formatHours(pr.loggedHours)}
+							{/if}
+						</span>
 					</div>
 				{/if}
 			</div>
@@ -3423,6 +4426,7 @@
 		position: relative;
 		display: grid;
 		grid-template-columns: minmax(0, 1fr);
+		grid-template-rows: minmax(0, 1fr);
 		min-height: 0;
 		padding: 0 0 8px 8px;
 		overflow: hidden;
@@ -3430,6 +4434,8 @@
 
 	.main-col {
 		position: relative;
+		grid-column: 1;
+		grid-row: 1;
 		display: flex;
 		flex-direction: column;
 		min-height: 0;
@@ -3439,7 +4445,20 @@
 		border: 1px solid var(--color-frame-border);
 		border-radius: 14px;
 		overflow: hidden;
-		transition: margin-right 260ms cubic-bezier(0.22, 1, 0.36, 1);
+		opacity: 1;
+		transform: translateX(0);
+		visibility: visible;
+		transition:
+			margin-right 260ms cubic-bezier(0.22, 1, 0.36, 1),
+			opacity 200ms cubic-bezier(0.22, 1, 0.36, 1),
+			transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
+			visibility 220ms;
+	}
+	.main-col.is-hidden-by-pb {
+		opacity: 0;
+		transform: translateX(-10px);
+		pointer-events: none;
+		visibility: hidden;
 	}
 	.workbench.drawer-open .main-col {
 		margin-right: 372px;
@@ -3503,6 +4522,193 @@
 	.drawer-content.is-closed {
 		opacity: 0;
 		pointer-events: none;
+	}
+	.drawer-head.is-detachable {
+		cursor: grab;
+	}
+	.drawer-head.is-detachable:active {
+		cursor: grabbing;
+	}
+	.detached-pinboard-full {
+		position: relative;
+		grid-column: 1;
+		grid-row: 1;
+		z-index: 2;
+		min-width: 0;
+		min-height: 0;
+		margin-right: 8px;
+		display: flex;
+		flex-direction: column;
+		background: var(--color-surface);
+		overflow: hidden;
+		border-radius: 14px;
+		border: 1px solid var(--color-frame-border);
+		opacity: 0;
+		transform: translateX(14px);
+		pointer-events: none;
+		visibility: hidden;
+		transition:
+			margin-right 260ms cubic-bezier(0.22, 1, 0.36, 1),
+			opacity 200ms cubic-bezier(0.22, 1, 0.36, 1),
+			transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
+			visibility 220ms;
+	}
+	.detached-pinboard-full.is-open {
+		opacity: 1;
+		transform: translateX(0);
+		pointer-events: auto;
+		visibility: visible;
+	}
+	.workbench.drawer-open .detached-pinboard-full {
+		margin-right: 372px;
+	}
+	.workbench.is-dragging .detached-pinboard-full {
+		margin-right: var(--drawer-w, 8px);
+		transition:
+			opacity 200ms cubic-bezier(0.22, 1, 0.36, 1),
+			transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
+			visibility 220ms;
+		user-select: none;
+	}
+	.workbench.is-redocking,
+	.workbench.is-redocking * {
+		user-select: none !important;
+		-webkit-user-select: none !important;
+		cursor: grabbing !important;
+	}
+	.detached-pb-actions {
+		display: inline-flex;
+		align-items: center;
+		gap: 8px;
+	}
+	.detached-pb-hint {
+		font-size: 11px;
+		color: var(--color-fg-faint);
+	}
+	.detached-pb-head {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 8px;
+		padding: 10px 44px 10px 14px;
+		border-bottom: 1px solid var(--color-border);
+		background: var(--color-surface);
+		cursor: grab;
+		user-select: none;
+		flex-shrink: 0;
+	}
+	.detached-pb-head:active {
+		cursor: grabbing;
+	}
+	.detached-pb-title {
+		display: inline-flex;
+		align-items: center;
+		gap: 7px;
+		font-size: 12.5px;
+		font-weight: 600;
+		color: var(--color-fg);
+	}
+	.detached-dock-btn {
+		display: inline-flex;
+		align-items: center;
+		gap: 3px;
+		padding: 3px 8px;
+		border-radius: var(--r-pill);
+		border: 1px solid var(--color-border-strong);
+		background: var(--color-surface);
+		color: var(--color-fg-2);
+		font-size: 11px;
+		font-weight: 500;
+		cursor: pointer;
+	}
+	.detached-dock-btn:hover {
+		color: var(--color-fg);
+	}
+	.detached-pb-body {
+		flex: 1;
+		min-height: 0;
+		overflow-y: auto;
+		display: flex;
+		flex-direction: column;
+	}
+	.detached-pb-body :global(.felt-board) {
+		flex: 1;
+		min-height: 100%;
+	}
+	.floating-tear-tab {
+		position: fixed;
+		z-index: 120;
+		opacity: 1;
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		gap: 6px;
+		box-sizing: border-box;
+		border: 1px solid var(--color-frame-border);
+		background: var(--color-surface);
+		color: var(--color-fg);
+		font-family: var(--font-display);
+		font-size: 11px;
+		font-weight: 600;
+		letter-spacing: 0.02em;
+		pointer-events: none;
+		user-select: none;
+		will-change: left, top, transform;
+	}
+	.ft-icon {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		flex-shrink: 0;
+		will-change: transform;
+	}
+	.ft-label {
+		white-space: nowrap;
+		will-change: transform;
+	}
+	/* Exact concave folder-tab ears in unrotated pill frame (viewBox 22x37)
+	   (rotated -90deg -> left is bottom, right is top, bottom is drawer wall, top is outer edge) */
+	.ft-ear {
+		position: absolute;
+		top: -1px;
+		width: 22px;
+		height: 37px;
+		pointer-events: none;
+		transform-origin: 11px center;
+		shape-rendering: geometricPrecision;
+	}
+	.ft-ear-top {
+		right: -12px;
+	}
+	.ft-ear-bottom {
+		left: -12px;
+	}
+	@keyframes ghostFadeIn {
+		from {
+			opacity: 0;
+		}
+		to {
+			opacity: 1;
+		}
+	}
+	.dock-ghost {
+		position: absolute;
+		top: 0;
+		bottom: 8px;
+		left: 8px;
+		right: 372px;
+		z-index: 15;
+		border-radius: 14px;
+		border: 2px dashed var(--color-fg-muted);
+		background: color-mix(in srgb, var(--color-tray) 72%, transparent);
+		backdrop-filter: blur(6px);
+		display: grid;
+		place-items: center;
+		font-size: 12.5px;
+		font-weight: 600;
+		color: var(--color-fg);
+		pointer-events: none;
+		animation: ghostFadeIn 160ms ease both;
 	}
 	.drawer-head {
 		display: flex;
@@ -3771,6 +4977,53 @@
 		z-index: 2;
 		touch-action: none;
 	}
+	.folder-rail .pb-slot {
+		height: var(--pb-h, 93px);
+		margin-bottom: 0;
+		transition:
+			height 220ms cubic-bezier(0.22, 1, 0.36, 1),
+			margin-bottom 220ms cubic-bezier(0.22, 1, 0.36, 1);
+	}
+	.folder-rail .pb-slot.is-collapsed {
+		height: 0;
+		margin-bottom: -11px;
+		overflow: hidden;
+		pointer-events: none;
+	}
+	.folder-rail .pb-slot .pin-tab {
+		opacity: 1;
+		transition:
+			opacity 160ms ease-out,
+			color 180ms cubic-bezier(0.22, 1, 0.36, 1),
+			background-color 180ms cubic-bezier(0.22, 1, 0.36, 1),
+			border-color 180ms cubic-bezier(0.22, 1, 0.36, 1),
+			transform 200ms cubic-bezier(0.22, 1, 0.36, 1),
+			border-radius 180ms cubic-bezier(0.22, 1, 0.36, 1),
+			box-shadow 180ms cubic-bezier(0.22, 1, 0.36, 1);
+	}
+	.folder-rail .pb-slot.is-ghost .pin-tab {
+		visibility: hidden;
+		pointer-events: none;
+	}
+	.folder-tab.pin-tab.is-peeling,
+	.folder-tab.pin-tab.is-peeling:active,
+	.folder-tab.pin-tab.active.is-peeling,
+	.folder-tab.pin-tab.active.is-peeling:active {
+		transform: translateX(var(--detach-x, 0px));
+		width: 36px;
+		margin-right: 0;
+		border: 1px solid var(--color-frame-border);
+		border-radius: 11px 11px 11px 11px;
+		background: var(--color-surface);
+		color: var(--color-fg);
+		box-shadow: 0 6px 18px rgba(0, 0, 0, 0.22);
+		transition:
+			border-radius 160ms cubic-bezier(0.22, 1, 0.36, 1),
+			box-shadow 160ms cubic-bezier(0.22, 1, 0.36, 1);
+	}
+	.folder-tab.pin-tab.active.is-peeling::before {
+		display: none;
+	}
 	.rail-spacer {
 		flex: 1;
 		min-height: 8px;
@@ -3800,7 +5053,13 @@
 		box-shadow:
 			inset -5px 0 7px -5px rgba(0, 0, 0, 0.2),
 			-1px 1px 3px rgba(0, 0, 0, 0.04);
-		transition: color 140ms var(--ease-smooth);
+		transition:
+			color 220ms cubic-bezier(0.22, 1, 0.36, 1),
+			background-color 220ms cubic-bezier(0.22, 1, 0.36, 1),
+			border-color 220ms cubic-bezier(0.22, 1, 0.36, 1),
+			box-shadow 220ms cubic-bezier(0.22, 1, 0.36, 1),
+			width 220ms cubic-bezier(0.22, 1, 0.36, 1),
+			margin-right 220ms cubic-bezier(0.22, 1, 0.36, 1);
 	}
 	.folder-tab:hover:not(.active) {
 		--tab-bg: var(--color-surface);
@@ -3849,12 +5108,12 @@
 	.folder-tab.pin-tab.active:not(.is-dormant),
 	.folder-tab.pin-tab.active:not(.is-dormant):hover,
 	.folder-tab.pin-tab.active:not(.is-dormant):active {
-		color: #214031;
+		color: var(--color-fg);
 	}
 	:global([data-theme='dark']) .folder-tab.pin-tab.active:not(.is-dormant),
 	:global([data-theme='dark']) .folder-tab.pin-tab.active:not(.is-dormant):hover,
 	:global([data-theme='dark']) .folder-tab.pin-tab.active:not(.is-dormant):active {
-		color: #6ee7b7;
+		color: var(--color-fg);
 	}
 
 	@keyframes ear-bloom-top {
@@ -3883,6 +5142,7 @@
 		display: block;
 		pointer-events: none;
 		shape-rendering: geometricPrecision;
+		transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1);
 	}
 	.ear.top {
 		top: -11px;
@@ -3918,12 +5178,12 @@
 		place-items: center;
 	}
 	.folder-tab.pin-tab.active .v-badge {
-		background: #214031;
-		color: #f4f8f2;
+		background: var(--color-cta);
+		color: var(--color-on-cta);
 	}
 	:global([data-theme='dark']) .folder-tab.pin-tab.active .v-badge {
-		background: #34d399;
-		color: #091810;
+		background: var(--color-cta);
+		color: var(--color-on-cta);
 	}
 
 	/* Project header + sliding underline tabs */
@@ -4763,6 +6023,232 @@
 		line-height: 1.55;
 		color: var(--color-fg-2);
 	}
+	.code-ide-wrap {
+		position: relative;
+		flex: 1;
+		min-height: 0;
+		width: 100%;
+		height: 100%;
+		display: flex;
+		background: #1e1e1e;
+	}
+	.code-ide-frame {
+		flex: 1;
+		width: 100%;
+		height: 100%;
+		border: none;
+		display: block;
+	}
+	.code-spaces-fab {
+		position: absolute;
+		top: 6px;
+		right: 14px;
+		z-index: 10;
+		display: inline-flex;
+		align-items: center;
+		gap: 5px;
+		padding: 4px 10px;
+		border-radius: var(--r-pill);
+		border: 1px solid rgba(255, 255, 255, 0.16);
+		background: rgba(18, 18, 22, 0.85);
+		backdrop-filter: blur(8px);
+		color: #f4f4f5;
+		font-size: 11.5px;
+		font-weight: 500;
+		text-decoration: none;
+		cursor: pointer;
+		box-shadow: 0 4px 14px rgba(0, 0, 0, 0.3);
+		transition: background 120ms ease, border-color 120ms ease;
+	}
+	.code-spaces-fab:hover {
+		background: rgba(34, 34, 40, 0.95);
+		border-color: rgba(255, 255, 255, 0.3);
+	}
+	.spaces-backdrop {
+		position: fixed;
+		inset: 0;
+		z-index: 95;
+		background: rgba(0, 0, 0, 0.68);
+		backdrop-filter: blur(6px);
+		display: grid;
+		place-items: center;
+		padding: 24px;
+	}
+	.spaces-modal {
+		width: min(620px, calc(100vw - 48px));
+		max-height: calc(100dvh - 48px);
+		background: var(--color-surface);
+		border: 1px solid var(--color-border-strong);
+		border-radius: 14px;
+		overflow: hidden;
+		display: flex;
+		flex-direction: column;
+		box-shadow: 0 24px 64px rgba(0, 0, 0, 0.45);
+	}
+	.spaces-head {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 12px;
+		padding: 14px 16px 10px;
+	}
+	.spaces-head-text {
+		display: flex;
+		flex-direction: column;
+		gap: 2px;
+	}
+	.spaces-head-text strong {
+		font-size: 14px;
+		color: var(--color-fg);
+	}
+	.spaces-sub code {
+		font-family: var(--font-mono);
+		font-size: 11px;
+		color: var(--color-fg-muted);
+	}
+	.spaces-close {
+		width: 28px;
+		height: 28px;
+		border-radius: 8px;
+		border: 1px solid var(--color-border);
+		background: var(--color-tray);
+		color: var(--color-fg-2);
+		display: grid;
+		place-items: center;
+		cursor: pointer;
+	}
+	.spaces-close:hover {
+		color: var(--color-fg);
+	}
+	.spaces-tabs {
+		display: flex;
+		gap: 4px;
+		padding: 0 16px 10px;
+		border-bottom: 1px solid var(--color-border);
+	}
+	.spaces-tab {
+		padding: 5px 11px;
+		border-radius: var(--r-pill);
+		border: 1px solid transparent;
+		background: transparent;
+		color: var(--color-fg-muted);
+		font-size: 12px;
+		font-weight: 500;
+		cursor: pointer;
+	}
+	.spaces-tab:hover {
+		color: var(--color-fg);
+		background: var(--color-tray);
+	}
+	.spaces-tab.active {
+		background: var(--color-tray);
+		border-color: var(--color-border-strong);
+		color: var(--color-fg);
+	}
+	.spaces-body {
+		padding: 16px;
+		overflow-y: auto;
+		display: flex;
+		flex-direction: column;
+		gap: 12px;
+	}
+	.spaces-lead {
+		margin: 0;
+		font-size: 12.5px;
+		line-height: 1.5;
+		color: var(--color-fg-muted);
+	}
+	.spaces-cmd-box {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		padding: 10px 12px;
+		border-radius: 9px;
+		border: 1px solid var(--color-border-strong);
+		background: var(--color-tray);
+	}
+	.spaces-cmd {
+		flex: 1;
+		min-width: 0;
+		font-family: var(--font-mono);
+		font-size: 11.5px;
+		color: var(--color-fg);
+		overflow-x: auto;
+		white-space: nowrap;
+	}
+	.spaces-copy-btn {
+		display: inline-flex;
+		align-items: center;
+		gap: 4px;
+		padding: 4px 10px;
+		border-radius: 6px;
+		border: 1px solid var(--color-border-strong);
+		background: var(--color-surface);
+		color: var(--color-fg);
+		font-size: 11.5px;
+		font-weight: 500;
+		cursor: pointer;
+		flex-shrink: 0;
+	}
+	.spaces-steps {
+		margin: 0;
+		padding-left: 18px;
+		display: flex;
+		flex-direction: column;
+		gap: 7px;
+		font-size: 12.5px;
+		line-height: 1.5;
+		color: var(--color-fg-2);
+	}
+	.spaces-steps code {
+		font-family: var(--font-mono);
+		font-size: 11.5px;
+		padding: 1px 5px;
+		border-radius: 4px;
+		background: var(--color-tray);
+		border: 1px solid var(--color-border);
+	}
+	.spaces-note {
+		padding: 9px 12px;
+		border-radius: 8px;
+		border: 1px solid var(--color-border);
+		background: var(--color-tray);
+		font-size: 11.5px;
+		line-height: 1.45;
+		color: var(--color-fg-muted);
+	}
+	.spaces-note code {
+		font-family: var(--font-mono);
+		font-size: 11px;
+	}
+	.spaces-foot {
+		display: flex;
+		align-items: center;
+		justify-content: flex-end;
+		gap: 8px;
+		padding: 12px 16px;
+		border-top: 1px solid var(--color-border);
+		background: var(--color-tray);
+	}
+	.code-btn {
+		display: inline-flex;
+		align-items: center;
+		gap: 5px;
+		padding: 6px 12px;
+		border-radius: 7px;
+		border: 1px solid var(--color-border-strong);
+		background: var(--color-surface);
+		color: var(--color-fg-2);
+		font-size: 12px;
+		font-weight: 500;
+		text-decoration: none;
+		cursor: pointer;
+	}
+	.code-btn.primary {
+		background: var(--color-fg);
+		color: var(--color-bg);
+		border-color: var(--color-fg);
+	}
 	.code-split {
 		display: grid;
 		grid-template-columns: 224px minmax(0, 1fr);
@@ -4785,44 +6271,195 @@
 		min-width: 0;
 		overflow: hidden;
 	}
-	.past-row {
-		padding: 12px 14px;
+	.past-wrap {
+		display: flex;
+		flex-direction: column;
+		gap: 12px;
+	}
+	.past-head {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: baseline;
+		justify-content: space-between;
+		gap: 8px;
+		padding: 0 2px;
+	}
+	.past-head-left {
+		display: flex;
+		align-items: baseline;
+		gap: 8px;
+	}
+	.past-title {
+		font-size: 15px;
+		font-weight: 700;
+		color: var(--color-fg);
+		letter-spacing: -0.015em;
+	}
+	.past-sub {
+		font-size: 12.5px;
+		color: var(--color-fg-muted);
+	}
+	.past-stats {
+		display: flex;
+		align-items: center;
+		gap: 6px;
+		font-size: 12px;
+		color: var(--color-fg-muted);
+	}
+	.past-stats strong {
+		color: var(--color-fg);
+		font-weight: 600;
+	}
+	.past-dot {
+		opacity: 0.45;
+	}
+	.past-empty {
+		border: 1px dashed var(--color-border-strong);
+		border-radius: var(--r-card);
+		text-align: center;
+	}
+	.past-grid {
+		display: grid;
+		grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+		gap: 12px;
+	}
+	.past-card {
+		background: var(--color-surface);
+		border: 1px solid var(--color-border);
+		border-radius: var(--r-tray);
+		overflow: hidden;
+		display: flex;
+		flex-direction: column;
+		transition: border-color 140ms ease, transform 140ms ease;
+	}
+	.past-card:hover {
+		border-color: var(--color-border-strong);
+	}
+	.past-cover-btn {
+		position: relative;
+		display: block;
+		width: 100%;
+		aspect-ratio: 16 / 9;
+		padding: 0;
+		border: none;
 		border-bottom: 1px solid var(--color-border);
+		background: var(--color-tray);
+		overflow: hidden;
+		cursor: zoom-in;
 	}
-	.past-row:last-child {
-		border-bottom: 0;
+	.past-cover-btn img {
+		width: 100%;
+		height: 100%;
+		object-fit: cover;
+		display: block;
+		transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1);
 	}
-	.past-top {
+	.past-cover-btn:hover img {
+		transform: scale(1.03);
+	}
+	.past-cover-chip {
+		position: absolute;
+		top: 10px;
+		left: 10px;
+		padding: 3px 9px;
+		border-radius: var(--r-pill);
+		font-size: 11px;
+		font-weight: 600;
+		background: rgba(12, 12, 14, 0.72);
+		color: #f4f4f5;
+		backdrop-filter: blur(8px);
+		border: 1px solid rgba(255, 255, 255, 0.14);
+	}
+	.past-card-body {
+		padding: 13px 14px 12px;
+		display: flex;
+		flex-direction: column;
+		gap: 8px;
+		flex: 1;
+	}
+	.past-card-top {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 8px;
+	}
+	.past-card-name {
+		margin: 0;
+		font-size: 15px;
+		font-weight: 700;
+		letter-spacing: -0.015em;
+		color: var(--color-fg);
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	.past-chips {
+		display: flex;
+		gap: 6px;
+	}
+	.past-card-desc {
+		margin: 0;
+		font-size: 12.5px;
+		line-height: 1.5;
+		color: var(--color-fg-muted);
+		display: -webkit-box;
+		-webkit-line-clamp: 3;
+		line-clamp: 3;
+		-webkit-box-orient: vertical;
+		overflow: hidden;
+	}
+	.past-card-foot {
+		margin-top: auto;
+		padding-top: 8px;
+		border-top: 1px solid var(--color-border);
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 8px;
+	}
+	.past-meta {
 		display: flex;
 		align-items: center;
 		gap: 8px;
 	}
-	.past-top strong {
-		font-weight: 500;
-	}
-	.hours-end {
-		margin-left: auto;
-		font-size: 12.5px;
-		font-weight: 500;
-	}
-	.past-note {
-		margin: 5px 0 0;
-		font-size: 12.5px;
-		color: var(--color-fg-muted);
-	}
-	.past-link {
+	.past-hours {
 		display: inline-flex;
 		align-items: center;
 		gap: 4px;
+		padding: 2px 8px;
+		border-radius: var(--r-pill);
+		background: var(--color-tray);
+		border: 1px solid var(--color-border);
+		font-size: 11.5px;
+		font-weight: 600;
 		color: var(--color-fg);
-		text-decoration: none;
-	}
-	.past-link:hover strong {
-		text-decoration: underline;
 	}
 	.past-date {
-		font-size: 11px;
+		font-size: 11.5px;
 		color: var(--color-fg-faint);
+	}
+	.past-actions {
+		display: flex;
+		align-items: center;
+		gap: 6px;
+	}
+	.past-act {
+		display: inline-flex;
+		align-items: center;
+		gap: 4px;
+		padding: 3px 8px;
+		border-radius: 6px;
+		border: 1px solid var(--color-border);
+		background: var(--color-tray);
+		color: var(--color-fg-2);
+		font-size: 11.5px;
+		font-weight: 500;
+		text-decoration: none;
+		transition: border-color 120ms ease, color 120ms ease;
+	}
+	.past-act:hover {
+		color: var(--color-fg);
+		border-color: var(--color-border-strong);
 	}
 
 	/* Decision rail internals */
@@ -4914,6 +6551,19 @@
 		display: flex;
 		gap: 9px;
 		align-items: flex-start;
+	}
+	.pc-row-btn {
+		width: 100%;
+		padding: 6px 8px;
+		border: none;
+		border-radius: 7px;
+		background: transparent;
+		text-align: left;
+		cursor: pointer;
+		transition: background 120ms ease;
+	}
+	.pc-row-btn:hover {
+		background: var(--color-tray);
 	}
 	.halo-dot {
 		width: 6px;
@@ -5457,6 +7107,62 @@
 		color: var(--color-fg);
 		font-weight: 600;
 	}
+	.return-sev-box {
+		display: flex;
+		flex-direction: column;
+		gap: 7px;
+	}
+	.return-sev-lbl {
+		font-size: 11px;
+		font-weight: 600;
+		text-transform: uppercase;
+		letter-spacing: 0.04em;
+		color: var(--color-fg-muted);
+	}
+	.return-sev-pills {
+		display: grid;
+		grid-template-columns: repeat(3, minmax(0, 1fr));
+		gap: 8px;
+	}
+	.return-sev-pill {
+		display: flex;
+		flex-direction: column;
+		align-items: flex-start;
+		gap: 2px;
+		padding: 9px 11px;
+		border-radius: 10px;
+		border: 1px solid var(--color-border);
+		background: var(--color-surface-2);
+		color: var(--color-fg-muted);
+		text-align: left;
+		cursor: pointer;
+		transition:
+			border-color 140ms var(--ease-smooth),
+			background-color 140ms var(--ease-smooth),
+			color 140ms var(--ease-smooth);
+	}
+	.return-sev-pill strong {
+		font-size: 12.5px;
+		font-weight: 700;
+		color: var(--color-fg);
+	}
+	.return-sev-pill span {
+		font-size: 10.5px;
+		line-height: 1.3;
+		color: var(--color-fg-faint);
+	}
+	.return-sev-pill.active.is-low {
+		border-color: color-mix(in srgb, #22c55e 55%, transparent);
+		background: color-mix(in srgb, #22c55e 12%, var(--color-surface));
+	}
+	.return-sev-pill.active.is-med {
+		border-color: color-mix(in srgb, #f59e0b 55%, transparent);
+		background: color-mix(in srgb, #f59e0b 12%, var(--color-surface));
+	}
+	.return-sev-pill.active.is-high {
+		border-color: color-mix(in srgb, #ef4444 55%, transparent);
+		background: color-mix(in srgb, #ef4444 12%, var(--color-surface));
+	}
 	.confirm-actions {
 		display: grid;
 		grid-template-columns: 140px 160px;
@@ -5655,6 +7361,26 @@
 		font-size: 12.5px;
 		font-weight: 700;
 		color: var(--color-fg);
+	}
+	.pr-hours-inline {
+		display: inline-flex;
+		align-items: center;
+		gap: 5px;
+		flex-wrap: wrap;
+	}
+	.pr-h-old {
+		color: var(--color-fg-muted);
+		text-decoration: line-through;
+		font-weight: 500;
+	}
+	.pr-h-arrow {
+		color: var(--color-fg-faint);
+		font-weight: 400;
+	}
+	.pr-h-cut {
+		font-size: 11px;
+		font-weight: 600;
+		opacity: 0.9;
 	}
 	.pr-stat.warn .pr-stat-val {
 		color: var(--color-warn-text);

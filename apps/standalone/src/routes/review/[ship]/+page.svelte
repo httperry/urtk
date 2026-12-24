@@ -6,4 +6,9 @@
 	const adapter = createHttpAdapter();
 </script>
 
-<ReviewWorkspace {adapter} initialShipId={data.shipId} />
+<ReviewWorkspace
+	{adapter}
+	initialShipId={data.shipId}
+	reviewerName={data.reviewerName}
+	reviewerAvatarUrl={data.reviewerAvatarUrl}
+/>

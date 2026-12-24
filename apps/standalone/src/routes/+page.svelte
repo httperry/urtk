@@ -1,8 +1,8 @@
 <script lang="ts">
 	import { ReviewWorkspace } from '@urtk/workspace';
-	import { createMockAdapter } from '$lib/mock-adapter';
+	import { createHttpAdapter } from '$lib/http-adapter';
 
-	const adapter = createMockAdapter();
+	const adapter = createHttpAdapter();
 </script>
 
 <ReviewWorkspace {adapter} />

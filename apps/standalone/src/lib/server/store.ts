@@ -12,6 +12,14 @@ import type {
 } from '@urtk/types';
 import { createMockAdapter } from '../mock-adapter';
 import { engineDiff, engineInspect, enginePrechecks } from './engine';
+import {
+	addhostFlag,
+	gethostShip,
+	ishostConfigured,
+	listhostQueue,
+	resolvehostFlag,
+	submithostDecision
+} from './host';
 
 interface StoredShip {
 	snapshot: ShipSnapshot;
@@ -24,6 +32,7 @@ interface StoredShip {
 
 class ReviewStore {
 	private ships = new Map<string, StoredShip>();
+	private checksByShip = new Map<string, Map<string, CheckState>>();
 	private rubric: RubricItem[] = [
 		{
 			id: 'r-readme',
@@ -69,8 +78,12 @@ class ReviewStore {
 	private pastProjects = new Map<string, PastProject[]>();
 	private seeded = false;
 
+	private shouldUseMock(): boolean {
+		return !ishostConfigured() && process.env.URTK_USE_MOCK === '1';
+	}
+
 	async ensureSeeded() {
-		if (this.seeded) return;
+		if (!this.shouldUseMock() || this.seeded) return;
 		this.seeded = true;
 		const mock = createMockAdapter();
 		const queue = await mock.listQueue();
@@ -91,6 +104,12 @@ class ReviewStore {
 	}
 
 	async listQueue(stageFilter?: string): Promise<QueueItem[]> {
+		if (ishostConfigured()) {
+			return listhostQueue(stageFilter);
+		}
+		if (!this.shouldUseMock()) {
+			return [];
+		}
 		await this.ensureSeeded();
 		const items = Array.from(this.ships.values())
 			.filter((s) => !stageFilter || s.snapshot.stage === stageFilter)
@@ -107,12 +126,28 @@ class ReviewStore {
 				flagCount: s.flags.length,
 				highFlagCount: s.flags.filter((f) => f.severity === 'high' && !f.resolvedAt).length
 			}));
-		// Priority resubmissions float to the top
 		items.sort((a, b) => Number(Boolean(b.priorityForYou)) - Number(Boolean(a.priorityForYou)));
 		return items;
 	}
 
 	async getShip(id: string) {
+		if (ishostConfigured()) {
+			const data = await gethostShip(id);
+			if (!data) return null;
+			const savedChecks = this.checksByShip.get(id);
+			return {
+				ship: {
+					...data.ship,
+					initialChecks: savedChecks ? Array.from(savedChecks.values()) : []
+				},
+				pastProjects: data.pastProjects,
+				rubric: this.listRubric(data.ship.kind),
+				preChecks: data.preChecks,
+				flags: data.flags,
+				decision: data.decision
+			};
+		}
+		if (!this.shouldUseMock()) return null;
 		await this.ensureSeeded();
 		const entry = this.ships.get(id);
 		if (!entry) return null;
@@ -182,7 +217,6 @@ class ReviewStore {
 				diffSinceLastShip = d.files;
 			}
 
-			// Automatic double-dip / duplicate tree hash detection against existing ships
 			if (treeHash) {
 				for (const [otherId, other] of this.ships.entries()) {
 					if (other.treeHash && other.treeHash === treeHash) {
@@ -250,6 +284,16 @@ class ReviewStore {
 	}
 
 	async saveCheck(shipId: string, rubricId: string, passed: boolean, note?: string) {
+		if (ishostConfigured()) {
+			let map = this.checksByShip.get(shipId);
+			if (!map) {
+				map = new Map();
+				this.checksByShip.set(shipId, map);
+			}
+			map.set(rubricId, { rubricId, passed, note });
+			return true;
+		}
+		if (!this.shouldUseMock()) return false;
 		await this.ensureSeeded();
 		const entry = this.ships.get(shipId);
 		if (!entry) return false;
@@ -258,6 +302,10 @@ class ReviewStore {
 	}
 
 	async addFlag(shipId: string, flag: NewReviewFlag): Promise<ReviewFlag | null> {
+		if (ishostConfigured()) {
+			return addhostFlag(shipId, flag);
+		}
+		if (!this.shouldUseMock()) return null;
 		await this.ensureSeeded();
 		const entry = this.ships.get(shipId);
 		if (!entry) return null;
@@ -274,6 +322,10 @@ class ReviewStore {
 	}
 
 	async resolveFlag(shipId: string, flagId: string): Promise<boolean> {
+		if (ishostConfigured()) {
+			return resolvehostFlag(shipId, flagId);
+		}
+		if (!this.shouldUseMock()) return false;
 		await this.ensureSeeded();
 		const entry = this.ships.get(shipId);
 		if (!entry) return false;
@@ -283,7 +335,15 @@ class ReviewStore {
 		return true;
 	}
 
-	async submitDecision(shipId: string, decision: ReviewDecision): Promise<boolean> {
+	async submitDecision(
+		shipId: string,
+		decision: ReviewDecision,
+		actor?: { userId?: number; slackId?: string }
+	): Promise<boolean> {
+		if (ishostConfigured()) {
+			return submithostDecision(shipId, decision, actor);
+		}
+		if (!this.shouldUseMock()) return false;
 		await this.ensureSeeded();
 		const entry = this.ships.get(shipId);
 		if (!entry) return false;

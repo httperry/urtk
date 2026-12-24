@@ -25,6 +25,7 @@
 		pins,
 		textureUrl = '',
 		editingPinId = null,
+		wide = false,
 		onRemove,
 		onUpdateNote,
 		onEndEdit,
@@ -33,6 +34,7 @@
 		pins: ReviewPin[];
 		textureUrl?: string;
 		editingPinId?: string | null;
+		wide?: boolean;
 		onRemove: (id: string) => void;
 		onUpdateNote: (id: string, note: string) => void;
 		onEndEdit?: () => void;
@@ -66,6 +68,7 @@
 <div
 	class="felt-board"
 	class:has-texture={Boolean(textureUrl)}
+	class:is-wide={wide}
 	style={textureUrl ? `--custom-felt: url('${textureUrl}')` : ''}
 >
 	{#if pins.length === 0}
@@ -124,9 +127,18 @@
 						<textarea
 							use:autoFocus
 							rows="2"
-							placeholder="Add a note…"
+							placeholder="Add a note… (Enter to save, Shift+Enter for new line)"
 							value={pin.note}
 							oninput={(e) => onUpdateNote(pin.id, (e.currentTarget as HTMLTextAreaElement).value)}
+							onkeydown={(e) => {
+								if (e.key === 'Enter' && !e.shiftKey) {
+									e.preventDefault();
+									finishEdit();
+								} else if (e.key === 'Escape') {
+									e.preventDefault();
+									finishEdit();
+								}
+							}}
 							onblur={finishEdit}
 						></textarea>
 					{:else if pin.note.trim()}
@@ -220,6 +232,23 @@
 		flex-direction: column;
 		gap: 14px;
 		padding-top: 6px;
+	}
+	.felt-board.is-wide {
+		padding: 20px;
+		border-radius: 0;
+		border: none;
+	}
+	.felt-board.is-wide .pin-stack {
+		display: grid;
+		grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+		gap: 18px;
+		align-items: start;
+		max-width: 1120px;
+		margin: 0 auto;
+	}
+	.felt-board.is-wide .empty-note {
+		max-width: 340px;
+		margin: 56px auto 0;
 	}
 
 	/* Clean rounded card matching URTK's design system while sitting on the green felt */

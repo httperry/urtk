@@ -10,3 +10,6 @@ target
 *.log
 *.local.ts
 apps/standalone/src/lib/server/past-projects/ships.local.ts
+
+# Local runtime state
+.urtk-queue-priority.json
