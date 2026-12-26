@@ -6,7 +6,7 @@ import {
 	SELF_REVIEW_BLOCKED_ERROR
 } from '$lib/server/self-review';
 import { store } from '$lib/server/store';
-import { ShipAlreadyDecidedError } from '$lib/server/host';
+import { ShipAlreadyDecidedError } from '$lib/server/connector';
 import { canManageProgramConfig } from '$lib/server/ysws-config-store';
 import type { RequestHandler } from './$types';
 

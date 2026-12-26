@@ -1,6 +1,10 @@
 import type { Handle } from '@sveltejs/kit';
 import { isMockDevMode, resolveReviewer } from '$lib/server/auth';
 import { proxyToHwViewer } from '$lib/server/hw-viewer-sidecar';
+import { loadExternalModules } from '$lib/server/modules';
+
+// Preload startup-configured external tracker / past-projects modules once on server boot.
+void loadExternalModules();
 
 const STATE_CHANGING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 

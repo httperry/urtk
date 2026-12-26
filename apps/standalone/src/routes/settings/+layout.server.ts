@@ -1,5 +1,5 @@
 import { resolveReviewer } from '$lib/server/auth';
-import { checkhostHealth, ishostConfigured } from '$lib/server/host';
+import { checkHostHealth, isHostConnectorConfigured } from '$lib/server/connector';
 import type { LayoutServerLoad } from './$types';
 
 const ELEVATED_ROLES = new Set([
@@ -13,12 +13,12 @@ const ELEVATED_ROLES = new Set([
 ]);
 
 export const load: LayoutServerLoad = async ({ cookies }) => {
-	const usingLiveDb = ishostConfigured();
+	const usingLiveDb = isHostConnectorConfigured();
 	const usingMock = !usingLiveDb && process.env.URTK_USE_MOCK === '1';
 
 	const [database, reviewer] = await Promise.all([
 		usingLiveDb
-			? checkhostHealth()
+			? checkHostHealth()
 			: Promise.resolve({ configured: false, connected: false, error: undefined }),
 		resolveReviewer(cookies)
 	]);

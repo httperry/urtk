@@ -379,7 +379,7 @@
 						<section class="dc-search-tray">
 							<div class="dc-empty-search">
 								<strong>No guides match "{filterQuery.trim()}"</strong>
-								<span>Try searching for queue, external-tracker, env, config, or shortcut</span>
+								<span>Try searching for queue, tracker, env, config, or shortcut</span>
 								<button type="button" class="dc-clear-search-btn" onclick={() => (filterQuery = '')}>Clear search</button>
 							</div>
 						</section>

@@ -3,7 +3,7 @@ import { resolveReviewer } from '$lib/server/auth';
 import { canManageQueuePriority, getPriorityRule } from '$lib/server/queue-priority';
 import { getYswsConfigOverride } from '$lib/server/ysws-config-store';
 import { store } from '$lib/server/store';
-import { checkhostHealth } from '$lib/server/host';
+import { checkHostHealth } from '$lib/server/connector';
 import type { PageServerLoad } from './$types';
 
 const ELEVATED_ROLES = new Set([
@@ -19,7 +19,7 @@ const ELEVATED_ROLES = new Set([
 export const load: PageServerLoad = async ({ cookies }) => {
 	const [rawItems, dbHealth, reviewer] = await Promise.all([
 		store.listQueue(),
-		checkhostHealth(),
+		checkHostHealth(),
 		resolveReviewer(cookies)
 	]);
 	const usingMock = !dbHealth.configured && process.env.URTK_USE_MOCK === '1';

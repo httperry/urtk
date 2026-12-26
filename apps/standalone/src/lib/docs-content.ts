@@ -146,7 +146,7 @@ export const DOC_SECTIONS: DocSection[] = [
 						items: [
 							{ label: 'docs/queue-guide.md', text: 'Plain-language guide to day-by-day ordering, Express Queue, change sizes, lead priority rules, and locks' },
 							{ label: 'docs/database-template.md', text: 'Host YSWS PostgreSQL + Prisma template with ShipReviewStage enum and 14-column ship_review_events log' },
-							{ label: 'docs/host-db-changes.md', text: 'Schema checklist for connecting an host PostgreSQL database' },
+							{ label: 'docs/database-template.md', text: 'Generic schema contract for building an external HostConnector' },
 							{ label: 'docs/fraud-tooling-integration.md', text: 'Manual per-YSWS setup guide for the opt-in audit endpoint and security checklist' },
 							{ label: 'docs/eda-drc-worker.md', text: 'Version-routed KiCad/EasyEDA worker contract, caching key, and container isolation' }
 						]
@@ -199,7 +199,7 @@ export const DOC_SECTIONS: DocSection[] = [
 						steps: [
 							{ step: '01', title: 'Install packages', desc: 'Use pnpm 11.5.0 at the repo root to install all workspace dependencies' },
 							{ step: '02', title: 'Copy env template', desc: 'Create apps/standalone/.env from .env.example' },
-							{ step: '03', title: 'Start dev server', desc: 'Run with URTK_USE_MOCK=1 offline or point HOST_DATABASE_URL at Postgres' },
+							{ step: '03', title: 'Start dev server', desc: 'Run with URTK_USE_MOCK=1 offline or set URTK_CONNECTOR to a host connector package' },
 							{ step: '04', title: 'Verify health', desc: 'Open http://localhost:5175 or query GET /api/health' }
 						]
 					},
@@ -221,7 +221,7 @@ pnpm build`
 						type: 'callout',
 						tone: 'info',
 						title: 'When mock mode activates',
-						text: 'URTK enters mock mode only when HOST_DATABASE_URL is unset and URTK_USE_MOCK=1; completed.ts additionally falls back to mock items if URTK_USE_MOCK=1 and the live query errors'
+						text: 'URTK enters mock mode only when URTK_CONNECTOR is unset and URTK_USE_MOCK=1; completed.ts additionally falls back to mock items if URTK_USE_MOCK=1 and the live connector errors'
 					},
 					{
 						type: 'p',
@@ -244,12 +244,14 @@ pnpm build`
 						type: 'table',
 						columns: ['Variable', 'Default / example', 'Purpose'],
 						rows: [
-							['HOST_DATABASE_URL', 'postgresql://localhost:5432/host', 'Primary PostgreSQL URL (code also falls back to DATABASE_URL)'],
-							['HOST_REVIEWER_USER_ID', 'empty', 'Optional local dev fallback numeric reviewer ID'],
-							['HOST_REVIEWER_SLACK_ID', 'empty', 'Optional local dev fallback Slack ID (loads team_members roles)'],
+							['URTK_CONNECTOR', 'empty', 'Path or package name exporting a generic HostConnector implementation'],
+							['URTK_MODULES', 'empty', 'Comma-separated paths or package names for external tracker / past-projects modules loaded at startup'],
+							['DATABASE_URL', 'postgresql://localhost:5432/ysws', 'Database connection string consumed by your external connector'],
+							['URTK_REVIEWER_USER_ID', 'empty', 'Optional local dev fallback numeric reviewer ID'],
+							['URTK_REVIEWER_SLACK_ID', 'empty', 'Optional local dev fallback Slack ID (loads host staff roles)'],
 							['URTK_PRIORITY_ROLE_OVERRIDE', '0', 'Set to 1 to bypass team_members role checks for queue priority rules'],
 							['URTK_USE_MOCK', '0', 'Set to 1 for offline sample ships when no DB is configured'],
-							['PAST_PROJECTS_API_URL', 'empty', 'Documented in .env.example and README (see discrepancy note below)']
+							['PAST_PROJECTS_PROVIDER', 'empty', 'Optional comma-separated filter of loaded past-projects module IDs']
 						]
 					},
 					{
@@ -263,20 +265,15 @@ pnpm build`
 							['URTK_AUDIT_API_KEY', 'unset (disabled)', 'api/audit/projects/[ship]/+server.ts — enables the 503-gated audit route'],
 							['URTK_ENGINE_URL', 'http://127.0.0.1:8787', 'lib/server/engine.ts — target for /api/engine/[...path]'],
 							['URTK_PRIORITY_STATE_PATH', '.urtk-queue-priority.json', 'lib/server/queue-priority.ts — local JSON persistence for active rule'],
-							['PAST_PROJECTS_PROVIDER', 'past-projects', 'lib/server/past-projects/index.ts — comma-separated provider IDs'],
-							['PAST_PROJECTS_BASE_URL', 'hardcoded in past-projects.ts', 'lib/server/past-projects/index.ts — runtime var for past-projects base URL'],
-							['CODETRACKER_URL', 'https://code-tracker.hackclub.com', 'lib/trackers/code-tracker.ts'],
-							['CODETRACKER_API_KEY', 'unset', 'lib/trackers/code-tracker.ts — optional bearer token'],
-							['TRACKER_API_KEY', 'unset', 'lib/trackers/external-tracker.ts — required for live external-tracker Read + Inspect calls'],
 							['CHROME_PATH', 'auto-detect OS path', 'api/bom-preview/+server.ts — system Chrome/Chromium binary'],
 							['PORT / WORKER_TOKEN / JOB_TIMEOUT_MS', '8080 / unset / 90000', 'workers/eda-drc/worker-base.mjs']
 						]
 					},
 					{
 						type: 'callout',
-						tone: 'warn',
-						title: 'PAST_PROJECTS_API_URL vs PAST_PROJECTS_BASE_URL',
-						text: '.env.example and README list PAST_PROJECTS_API_URL, while apps/standalone/src/lib/server/past-projects/index.ts currently reads PAST_PROJECTS_BASE_URL'
+						tone: 'info',
+						title: 'External module env vars',
+						text: 'External modules loaded via URTK_MODULES can declare their own env vars (validated against a safe key allowlist/denylist) so keys appear automatically in /config/environment only when that module is installed'
 					}
 				]
 			},
@@ -289,7 +286,7 @@ pnpm build`
 				blocks: [
 					{
 						type: 'p',
-						text: 'All workspace UI talks to ReviewAdapter (packages/types/src/index.ts). On the client, createHttpAdapter() hits /api/*. On the server, ReviewStore routes calls to host.ts when Postgres is configured, or to an in-memory seed from createMockAdapter() when URTK_USE_MOCK=1'
+						text: 'All workspace UI talks to ReviewAdapter (packages/types/src/index.ts). On the client, createHttpAdapter() hits /api/*. On the server, ReviewStore delegates calls to the external HostConnector configured by URTK_CONNECTOR, or to an in-memory seed from createMockAdapter() when URTK_USE_MOCK=1'
 					},
 					{
 						type: 'code',
@@ -317,7 +314,7 @@ pnpm build`
 					{
 						type: 'list',
 						items: [
-							{ label: 'host.ts (max 10 connections)', text: 'Handles queue reads, ship loads, atomic review_claims upserts, flag updates, and transactional decisions (BEGIN -> UPDATE ships -> DELETE review_claims -> INSERT audit_events -> COMMIT). External ship IDs are prefixed ue-<id>' },
+							{ label: 'connector.ts (HostConnector)', text: 'Defines the YSWS-agnostic interface for queue reads, ship loads, review claims, flags, transactional decisions, reopens, completed reviews, and session lookups — loaded at runtime from URTK_CONNECTOR' },
 							{ label: 'completed.ts (max 5 connections)', text: 'Dedicated strictly read-only pool serving /completed' },
 							{ label: 'ReviewStore checks map', text: 'saveCheck() currently stores rubric ticks in an in-memory Map even when PostgreSQL is connected' },
 							{ label: 'queue-priority.ts', text: 'Persists global priority rules to .urtk-queue-priority.json (gitignored) and ignores write failures on read-only filesystems' }
@@ -333,7 +330,7 @@ pnpm build`
 					},
 					{
 						type: 'p',
-						text: 'For custom past-project sources, copy ships.adapter.example.ts to ships.local.ts (gitignored via *.local.ts) and register it inside past-projects/index.ts getProviders(), which currently instantiates only past-projects'
+						text: 'For custom past-project sources, export a PastProjectsProvider module and load it at server startup via URTK_MODULES (comma-separated paths or package names)'
 					}
 				]
 			}
@@ -421,7 +418,7 @@ pnpm build`
 							{ label: 'BOM (30, hardwareOnly)', text: 'Parsed bill of materials with count badge, link reachability check, and live storefront preview' },
 							{ label: 'Diff (40)', text: 'Code/file diff since previous ship with file count badge' },
 							{ label: 'Code (50)', text: 'Repository tree and Shiki-highlighted code viewer' },
-							{ label: 'Time (55, standalone)', text: 'Pluggable TimeTrackerTab rendering external-tracker and/or code-tracker data with pass-based redaction' },
+							{ label: 'Time (55, standalone)', text: 'Pluggable TimeTrackerTab rendering built-in and startup-loaded tracker modules with pass-based redaction' },
 							{ label: 'Past Projects (60)', text: 'Maker prior ships from configured past-project providers' }
 						]
 					},
@@ -602,7 +599,7 @@ pnpm build`
 				title: 'Lead priority rules & review locks',
 				eyebrow: 'Queue & locks',
 				summary: 'Role-gated boost rules plus 60-second heartbeats and 30-minute idle expiry',
-				sourcePath: 'apps/standalone/src/lib/server/host.ts',
+				sourcePath: 'apps/standalone/src/lib/server/connector.ts',
 				badges: ['30m lock TTL', '60s heartbeat'],
 				blocks: [
 					{
@@ -690,8 +687,7 @@ export const myYswsConfig = resolveYswsConfig({
     pages: { hide: ['page-ingest'] }
   },
   timeTrackers: {
-    hide: ['wakatime'],
-    add: [{ id: 'external-tracker', label: 'external-tracker', color: '#2563eb', visible: true }]
+    add: [{ id: 'custom-tracker', label: 'Custom Tracker', color: '#2563eb', visible: true }]
   }
 } satisfies YswsConfigOverride);`
 					},
@@ -706,7 +702,7 @@ export const myYswsConfig = resolveYswsConfig({
 							['Overview KPIs & cards', 'Wired', 'Consumed by routes/+page.svelte via getOrderedOverviewKpis & getOrderedOverviewCards'],
 							['Review bottom & sidebar tabs', 'Wired', 'Consumed by routes/review/[ship]/+page.svelte (injects TimeTrackerTab at order 55)'],
 							['Global search', 'Wired (UI + default API)', 'GlobalSearch reads config prop; /api/search calls resolveYswsConfig() with defaults'],
-							['Time trackers registry', 'Wired', 'registry.ts loads enabled adapters (code-tracker & external-tracker currently implemented)'],
+							['Time trackers registry', 'Wired', 'registry.ts merges built-in journal/lapses with external modules loaded via URTK_MODULES'],
 							['Queue KPIs, tabs & sections', 'Exported-ready', 'Helpers exported from ysws-config.ts; /queue/+page.svelte not yet wired to consume them']
 						]
 					},
@@ -838,40 +834,31 @@ export const myYswsConfig = resolveYswsConfig({
 		id: 'time-trackers',
 		label: 'Time trackers',
 		icon: 'clock',
-		keywords: ['external-tracker', 'code-tracker', 'redaction', 'trust', 'heatmap', 'commits', 'colors', 'ai'],
+		keywords: ['tracker', 'external', 'modules', 'redaction', 'trust', 'heatmap', 'commits', 'colors', 'ai'],
 		subsections: [
 			{
-				id: 'external-tracker-code-tracker',
-				title: 'external-tracker & code-tracker adapters',
+				id: 'tracker-modules',
+				title: 'Built-in & startup-loaded tracker modules',
 				eyebrow: 'Time trackers',
-				summary: 'Pluggable server-side adapters, endpoints, and capability flags',
-				sourcePath: 'apps/standalone/src/lib/trackers/',
+				summary: 'Host-agnostic built-ins plus dynamic server-startup loading via URTK_MODULES',
+				sourcePath: 'apps/standalone/src/lib/server/modules.ts',
 				blocks: [
 					{
 						type: 'p',
-						text: 'BUILTIN_ADAPTERS in lib/trackers/registry.ts currently implements external-tracker and code-tracker. journal, lapses, and wakatime are declared in DEFAULT_YSWS_CONFIG.timeTrackers as color/capability definitions awaiting adapters'
+						text: 'Core URTK ships only host-agnostic journal and lapses adapters. Program-specific or external time-tracker adapters and past-projects providers are kept in separate packages and loaded at server startup via URTK_MODULES'
 					},
 					{
 						type: 'table',
-						columns: ['Adapter', 'Env vars', 'API endpoints queried', 'Default visibility'],
+						columns: ['Adapter', 'Source', 'Capabilities', 'Default visibility'],
 						rows: [
-							[
-								'external-tracker',
-								'TRACKER_API_KEY (required for live)',
-								'Read API /api/v1/users/:id/stats, /heartbeats/spans + Inspect API /inspect/api/v1/projects/:projectId',
-								'visible: false (enabled in mock preview)'
-							],
-							[
-								'code-tracker',
-								'CODETRACKER_URL, CODETRACKER_API_KEY (optional)',
-								'/api/v1/users/:id/stats + /heartbeats/spans',
-								'visible: true'
-							]
+							['Journal', 'Built-in', 'manual_journal (from host connector)', 'visible: true'],
+							['Lapse', 'Built-in', 'timelapse, sessions (from host connector)', 'visible: true'],
+							['External modules', 'URTK_MODULES', 'Any TimeTrackerAdapter or PastProjectsProvider export', 'Enabled when loaded unless hidden in /config']
 						]
 					},
 					{
 						type: 'p',
-						text: 'Both adapters query stats and heartbeat spans in parallel using Promise.allSettled and fall back to deterministic seeded mock data when in mock mode. external-tracker Inspect links point to https://external-tracker.hackclub.com/inspect/projects/:id (or /inspect/queue)'
+						text: 'External modules can also return envVars metadata so their configuration keys appear automatically inside /config/environment without hardcoding third-party names or API keys in URTK core'
 					}
 				]
 			},
@@ -895,7 +882,7 @@ export const myYswsConfig = resolveYswsConfig({
 							['agentSeconds', 'Omitted', 'Exposed'],
 							['focusBreakdown (editing, typing, reading, terminal)', 'Omitted', 'Exposed'],
 							['categories (coding, aiCoding, runningTests, researching)', 'Omitted', 'Exposed'],
-							['code-trackerCrossCheck ({ seconds, status })', 'Omitted', 'Exposed'],
+							['crossCheck ({ label?, seconds, status })', 'Omitted', 'Exposed'],
 							['trust (trustLevel, trustValue, inspectScore, reviewNote, reviewerName)', 'Omitted', 'Exposed'],
 							['externalInspectUrl & note', 'Omitted', 'Exposed']
 						]
@@ -949,11 +936,8 @@ export const myYswsConfig = resolveYswsConfig({
 						type: 'list',
 						items: [
 							{ label: 'Journal', text: '#f59e0b (amber)' },
-							{ label: 'code-tracker', text: '#ec4899 (pink — stands out next to external-tracker in the sidebar)' },
-							{ label: 'external-tracker', text: '#3b82f6 (blue)' },
 							{ label: 'Lapses', text: '#10b981 (emerald)' },
-							{ label: 'WakaTime', text: '#8b5cf6 (violet)' },
-							{ label: 'Other', text: '#94a3b8 (slate)' }
+							{ label: 'Other / custom', text: '#94a3b8 (slate) or module-provided accent color' }
 						]
 					},
 					{
@@ -997,7 +981,7 @@ export const myYswsConfig = resolveYswsConfig({
 							['/api/checklist', 'GET, POST, DELETE', 'None', "Manage hardware/software reviewer's checklist items (/api/rubric alias supported)"],
 							['/api/search', 'GET', 'None', 'Grouped search across makers, ships, and pages'],
 							['/api/past-projects', 'GET', 'None', 'Search maker prior ships (5m private cache)'],
-							['/api/trackers/[ship]', 'GET', 'resolveReviewer(cookies)', 'Pass-redacted external-tracker/code-tracker reports + commit merge'],
+							['/api/trackers/[ship]', 'GET', 'resolveReviewer(cookies)', 'Pass-redacted tracker reports + commit merge'],
 							['/api/audit/projects/[ship]', 'GET', 'URTK_AUDIT_API_KEY (503 off)', 'Full second-pass audit bundle for external tooling'],
 							['/api/engine/[...path]', 'POST', 'Path allowlist', 'Proxy to Rust engine (repos/*, hardware/*, mcp)'],
 							['/api/bom-check', 'GET', 'SSRF-guarded', 'HEAD/GET link reachability check (15m cache)'],
@@ -1053,7 +1037,7 @@ curl -H "Authorization: Bearer $URTK_AUDIT_API_KEY" \\
 					},
 					{
 						type: 'p',
-						text: 'resolveReviewer(cookies) reads the session cookie, enforces a 43-char base64url token shape, hashes it with SHA-256, and looks up unexpired non-banned users joined with team_members roles in PostgreSQL. Local dev falls back to HOST_REVIEWER_SLACK_ID / USER_ID env vars'
+						text: 'resolveReviewer(cookies) reads the session cookie and delegates to connector.resolveSessionUser(token) when URTK_CONNECTOR is set. Local dev falls back to URTK_REVIEWER_SLACK_ID / URTK_REVIEWER_USER_ID env vars'
 					},
 					{
 						type: 'callout',
@@ -1069,7 +1053,7 @@ curl -H "Authorization: Bearer $URTK_AUDIT_API_KEY" \\
 						type: 'list',
 						items: [
 							{ label: 'PII exclusions', text: 'MakerProfile excludes email, birthday, and shipping address fields so reviewers never receive them' },
-							{ label: 'Server-only secrets', text: 'Database URL, URTK_AUDIT_API_KEY, TRACKER_API_KEY, CODETRACKER_API_KEY, and WORKER_TOKEN never ship to the browser' },
+							{ label: 'Server-only secrets', text: 'Database URL, URTK_AUDIT_API_KEY, external module API keys, and WORKER_TOKEN never ship to the browser' },
 							{ label: 'SSRF guards', text: '/api/bom-check and /api/bom-preview reject non-HTTP(S) schemes, localhost, metadata.google.internal, private/link-local IPs, and DNS-cache checks for 5 minutes' },
 							{ label: 'EDA worker hardening', text: 'KiCad and EasyEDA workers run read_only: true with tmpfs /tmp, no outbound network, 64 MB bundle cap, 90–120s timeout, and disabled arbitrary Python plugins' }
 						]

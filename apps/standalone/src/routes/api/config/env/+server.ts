@@ -1,6 +1,7 @@
 import { json } from '@sveltejs/kit';
 import { isMockDevMode, resolveReviewer } from '$lib/server/auth';
 import { applyEnvUpdates, getEnvFilePath, listEnvStatuses } from '$lib/server/env-config';
+import { loadExternalModules } from '$lib/server/modules';
 import { canManageProgramConfig } from '$lib/server/ysws-config-store';
 import type { RequestHandler } from './$types';
 
@@ -16,6 +17,7 @@ export const GET: RequestHandler = async ({ cookies }) => {
 	if (!isAuthorized(roles, mockDev)) {
 		return json({ error: 'Elevated role required to inspect environment config' }, { status: 403 });
 	}
+	await loadExternalModules();
 	return json({
 		envFile: getEnvFilePath(),
 		vars: listEnvStatuses()
@@ -43,6 +45,7 @@ export const POST: RequestHandler = async ({ request, cookies }) => {
 		return json({ error: 'Missing updates object' }, { status: 400 });
 	}
 	try {
+		await loadExternalModules();
 		const result = applyEnvUpdates(updates);
 		return json({
 			ok: true,

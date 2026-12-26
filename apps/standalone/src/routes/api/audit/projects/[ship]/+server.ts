@@ -1,7 +1,7 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { json } from '@sveltejs/kit';
 import { store } from '$lib/server/store';
-import { gethostShip, ishostConfigured } from '$lib/server/host';
+import { getHostConnector, isHostConnectorConfigured } from '$lib/server/connector';
 import { loadShipTrackerReports } from '$lib/trackers/registry';
 import { getResolvedYswsConfig } from '$lib/server/ysws-config-store';
 import type { RequestHandler } from './$types';
@@ -91,12 +91,12 @@ export const GET: RequestHandler = async ({ params, request, getClientAddress })
 	failedAttempts.delete(clientIp);
 
 	const shipId = params.ship;
-	const usingLiveDb = ishostConfigured();
+	const usingLiveDb = isHostConnectorConfigured();
 	const usingMock =
 		process.env.NODE_ENV !== 'production' && !usingLiveDb && process.env.URTK_USE_MOCK === '1';
 
 	const ship = (
-		usingLiveDb ? await gethostShip(shipId) : await store.getShip(shipId)
+		usingLiveDb ? await (await getHostConnector()).getShip(shipId) : await store.getShip(shipId)
 	)?.ship;
 	if (!ship) {
 		return json({ error: 'Ship not found' }, { status: 404 });

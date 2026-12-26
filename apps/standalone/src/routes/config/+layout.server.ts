@@ -3,12 +3,13 @@ import { resolveReviewer } from '$lib/server/auth';
 import { engineHealth } from '$lib/server/engine';
 import { getEnvFilePath, listEnvStatuses } from '$lib/server/env-config';
 import { getHwViewerStatusSnapshot } from '$lib/server/hw-viewer-sidecar';
+import { getExternalModuleMetadata, loadExternalModules } from '$lib/server/modules';
 import { getPriorityRule } from '$lib/server/queue-priority';
 import { store } from '$lib/server/store';
 import {
-	checkhostHealth,
-	ishostConfigured
-} from '$lib/server/host';
+	checkHostHealth,
+	isHostConnectorConfigured
+} from '$lib/server/connector';
 import {
 	canManageProgramConfig,
 	getResolvedYswsConfig,
@@ -16,20 +17,43 @@ import {
 } from '$lib/server/ysws-config-store';
 
 export const load: LayoutServerLoad = async ({ cookies }) => {
-	const dbConfigured = ishostConfigured();
+	const dbConfigured = isHostConnectorConfigured();
 	const usingMock = !dbConfigured && process.env.URTK_USE_MOCK === '1';
-	const [reviewer, health, rubricItems, engine, hwViewer] = await Promise.all([
+	await loadExternalModules();
+	const [reviewer, health, rubricItems, engine, hwViewer, loadedModules] = await Promise.all([
 		resolveReviewer(cookies),
 		dbConfigured
-			? checkhostHealth()
+			? checkHostHealth()
 			: Promise.resolve({ configured: false, connected: false }),
 		store.listRubric(),
 		engineHealth(),
-		getHwViewerStatusSnapshot()
+		getHwViewerStatusSnapshot(),
+		getExternalModuleMetadata()
 	]);
 
 	const roles = reviewer?.roles ?? [];
 	const isElevated = usingMock ? true : canManageProgramConfig(roles);
+
+	const baseResolved = getResolvedYswsConfig();
+	const resolvedTrackers = [...baseResolved.timeTrackers];
+	const existingTrackerIds = new Set(resolvedTrackers.map((t) => t.id));
+	let nextOrder = Math.max(0, ...resolvedTrackers.map((t) => t.order ?? 0)) + 10;
+	for (const mod of loadedModules) {
+		if (mod.kind === 'tracker' && mod.trackerId && !existingTrackerIds.has(mod.trackerId)) {
+			existingTrackerIds.add(mod.trackerId);
+			resolvedTrackers.push({
+				id: mod.trackerId,
+				label: mod.name,
+				color: mod.color || '#3b82f6',
+				capabilities: (mod.capabilities ?? []) as typeof baseResolved.timeTrackers[number]['capabilities'],
+				visible: true,
+				order: nextOrder,
+				isCustom: true
+			});
+			nextOrder += 10;
+		}
+	}
+	const resolved = { ...baseResolved, timeTrackers: resolvedTrackers };
 
 	return {
 		usingMock,
@@ -51,7 +75,8 @@ export const load: LayoutServerLoad = async ({ cookies }) => {
 			isElevated
 		},
 		override: getYswsConfigOverride(),
-		resolved: getResolvedYswsConfig(),
+		resolved,
+		loadedModules,
 		priorityRule: getPriorityRule(),
 		rubricItems,
 		envVars: isElevated ? listEnvStatuses() : [],

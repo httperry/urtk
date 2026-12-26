@@ -1,10 +1,10 @@
 import { json } from '@sveltejs/kit';
 import { engineHealth } from '$lib/server/engine';
-import { checkhostHealth } from '$lib/server/host';
+import { checkHostHealth } from '$lib/server/connector';
 import type { RequestHandler } from './$types';
 
 export const GET: RequestHandler = async () => {
-	const [engine, database] = await Promise.all([engineHealth(), checkhostHealth()]);
+	const [engine, database] = await Promise.all([engineHealth(), checkHostHealth()]);
 	return json({
 		ok: true,
 		app: 'urtk-standalone',

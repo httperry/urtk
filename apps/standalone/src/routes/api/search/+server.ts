@@ -1,7 +1,7 @@
 import { json } from '@sveltejs/kit';
 import type { ProjectKind, QueueItem } from '@urtk/types';
 import { store } from '$lib/server/store';
-import { ishostConfigured, listhostQueue } from '$lib/server/host';
+import { getHostConnector, isHostConnectorConfigured } from '$lib/server/connector';
 import { getResolvedYswsConfig } from '$lib/server/ysws-config-store';
 import { getOrderedSearchGroups, getVisibleSearchPages } from '$lib/ysws-config';
 import type { RequestHandler } from './$types';
@@ -169,14 +169,16 @@ export const GET: RequestHandler = async ({ url }) => {
 	const wantPages = visibleGroupIds.has('pages');
 	const configuredPages = getVisibleSearchPages(yswsConfig);
 
-	const usingLiveDb = ishostConfigured();
+	const usingLiveDb = isHostConnectorConfigured();
 	const usingMock =
 		process.env.NODE_ENV !== 'production' && !usingLiveDb && process.env.URTK_USE_MOCK === '1';
 
 	let queueItems: QueueItem[] = [];
 	if (wantMakers || wantShips) {
 		try {
-			queueItems = usingLiveDb ? await listhostQueue() : await store.listQueue();
+			queueItems = usingLiveDb
+				? await (await getHostConnector()).listQueue()
+				: await store.listQueue();
 		} catch {
 			queueItems = [];
 		}

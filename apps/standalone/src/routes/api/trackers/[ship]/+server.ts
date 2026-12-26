@@ -1,7 +1,7 @@
 import { json } from '@sveltejs/kit';
 import { resolveReviewer } from '$lib/server/auth';
 import { store } from '$lib/server/store';
-import { ishostConfigured, gethostShip } from '$lib/server/host';
+import { getHostConnector, isHostConnectorConfigured } from '$lib/server/connector';
 import { loadShipTrackerReports } from '$lib/trackers/registry';
 import { mergeCommitsIntoActivityDays, type ReviewPassLevel } from '$lib/trackers/types';
 import { getResolvedYswsConfig } from '$lib/server/ysws-config-store';
@@ -22,7 +22,7 @@ function canViewSecondPass(roles: string[]): boolean {
 
 export const GET: RequestHandler = async ({ params, url, cookies }) => {
 	const shipId = params.ship;
-	const usingLiveDb = ishostConfigured();
+	const usingLiveDb = isHostConnectorConfigured();
 	const usingMock =
 		process.env.NODE_ENV !== 'production' && !usingLiveDb && process.env.URTK_USE_MOCK === '1';
 
@@ -37,7 +37,7 @@ export const GET: RequestHandler = async ({ params, url, cookies }) => {
 	}
 
 	const ship = (
-		usingLiveDb ? await gethostShip(shipId) : await store.getShip(shipId)
+		usingLiveDb ? await (await getHostConnector()).getShip(shipId) : await store.getShip(shipId)
 	)?.ship;
 	if (!ship) {
 		return json({ error: 'Ship not found' }, { status: 404 });

@@ -41,10 +41,10 @@ export interface TrackerCategoryBreakdown {
 }
 
 export interface TrackerTrustInfo {
-	/** From Read API trust_factor (e.g. 'green', 'blue', 'yellow', 'red'). */
+	/** From tracker trust metadata (e.g. 'green', 'blue', 'yellow', 'red'). */
 	trustLevel?: string;
 	trustValue?: number;
-	/** From external-tracker Inspect Review API (1-10). */
+	/** From optional external inspect API (1-10). */
 	inspectScore?: number;
 	inspectState?: 'awaiting_review' | 'reviewed';
 	reviewNote?: string;
@@ -53,7 +53,7 @@ export interface TrackerTrustInfo {
 }
 
 /**
- * Full normalized report returned by any time-tracker adapter (external-tracker, code-tracker, etc.).
+ * Full normalized report returned by any built-in or external time-tracker adapter.
  * Second-pass-only fields are stripped server-side via `redactReportForPass()` before
  * sending responses to first-pass reviewers.
  */
@@ -78,7 +78,8 @@ export interface TrackerEvidenceReport {
 	agentSeconds?: number;
 	focusBreakdown?: TrackerFocusBreakdown;
 	categories?: TrackerCategoryBreakdown;
-	code-trackerCrossCheck?: {
+	crossCheck?: {
+		label?: string;
 		seconds: number;
 		status: string;
 	};
@@ -89,7 +90,7 @@ export interface TrackerEvidenceReport {
 }
 
 export interface TrackerFetchInput {
-	/** Slack ID, external-tracker user ID, code-tracker ID, or username. */
+	/** External tracker user identifier (e.g. tracker user ID, Slack ID, or username). */
 	userIdentifier?: string;
 	/** Ship/project name in URTK. */
 	projectName: string;
@@ -98,11 +99,11 @@ export interface TrackerFetchInput {
 	/** Optional ISO-8601 window bounds. */
 	startDate?: string;
 	endDate?: string;
-	/** Optional external-tracker Inspect project UUID (for trustScore + review note). */
+	/** Optional external inspect project UUID (for trustScore + review note). */
 	inspectProjectId?: string;
 	/** Optional custom base URL configured in /config for this tracker. */
 	baseUrl?: string;
-	/** Optional journal entries loaded from host `journal_entries` (for Journal & Lapse adapters). */
+	/** Optional journal entries loaded from the host connector (for Journal & Lapse adapters). */
 	journalEntries?: Array<{
 		id?: string;
 		title?: string;

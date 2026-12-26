@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
+import { getLoadedModuleEnvVars } from '$lib/server/modules';
 
 export interface EnvVarDefinition {
 	key: string;
@@ -21,45 +22,11 @@ export interface EnvVarStatus extends EnvVarDefinition {
 
 export const ALLOWED_ENV_VARS: EnvVarDefinition[] = [
 	{
-		key: 'TRACKER_API_KEY',
-		group: 'Time trackers',
-		label: 'external-tracker API Key',
-		description: 'Server-side bearer token (kp_...) for external-tracker Read & Inspect APIs',
-		placeholder: 'kp_...',
-		secret: true
-	},
-	{
-		key: 'CODETRACKER_URL',
-		group: 'Time trackers',
-		label: 'code-tracker Base URL',
-		description: 'Origin for code-tracker stats and heartbeat spans endpoints',
-		placeholder: 'https://code-tracker.hackclub.com',
-		secret: false,
-		defaultValue: 'https://code-tracker.hackclub.com'
-	},
-	{
-		key: 'CODETRACKER_API_KEY',
-		group: 'Time trackers',
-		label: 'code-tracker API Key',
-		description: 'Optional server-side bearer token for code-tracker YSWS endpoints',
-		placeholder: 'trk_...',
-		secret: true
-	},
-	{
 		key: 'PAST_PROJECTS_PROVIDER',
 		group: 'Services & engine',
 		label: 'Past Projects Provider',
-		description: 'Comma-separated provider IDs for maker history lookups',
-		placeholder: 'past-projects',
-		secret: false,
-		defaultValue: 'past-projects'
-	},
-	{
-		key: 'PAST_PROJECTS_BASE_URL',
-		group: 'Services & engine',
-		label: 'past-projects Base URL',
-		description: 'Runtime base URL read by past-projects/index.ts',
-		placeholder: 'https://ships.example.com',
+		description: 'Optional comma-separated module IDs for maker history lookups',
+		placeholder: 'provider-id',
 		secret: false
 	},
 	{
@@ -106,7 +73,16 @@ export const ALLOWED_ENV_VARS: EnvVarDefinition[] = [
 	}
 ];
 
-const ALLOWED_KEY_SET = new Set(ALLOWED_ENV_VARS.map((d) => d.key));
+function getEffectiveAllowedEnvVars(): EnvVarDefinition[] {
+	const seen = new Set(ALLOWED_ENV_VARS.map((d) => d.key));
+	const out: EnvVarDefinition[] = [...ALLOWED_ENV_VARS];
+	for (const modVar of getLoadedModuleEnvVars()) {
+		if (seen.has(modVar.key)) continue;
+		seen.add(modVar.key);
+		out.push(modVar);
+	}
+	return out;
+}
 
 export function getEnvFilePath(): string {
 	return resolve(process.cwd(), '.env');
@@ -155,7 +131,7 @@ function formatEnvValue(val: string): string {
 
 export function listEnvStatuses(): EnvVarStatus[] {
 	const fileMap = readEnvFileMap();
-	return ALLOWED_ENV_VARS.map((def) => {
+	return getEffectiveAllowedEnvVars().map((def) => {
 		const fromFile = fileMap.get(def.key);
 		const fromProc = process.env[def.key];
 		const effective =
@@ -183,6 +159,7 @@ export function listEnvStatuses(): EnvVarStatus[] {
 export function applyEnvUpdates(
 	updates: Record<string, string | null>
 ): { updatedKeys: string[]; clearedKeys: string[]; path: string } {
+	const allowedKeySet = new Set(getEffectiveAllowedEnvVars().map((d) => d.key));
 	const envPath = getEnvFilePath();
 	const existing = existsSync(envPath) ? readFileSync(envPath, 'utf8') : '';
 	const lines = existing ? existing.split(/\r?\n/) : [];
@@ -191,7 +168,7 @@ export function applyEnvUpdates(
 
 	const sanitized = new Map<string, string | null>();
 	for (const [k, v] of Object.entries(updates)) {
-		if (!ALLOWED_KEY_SET.has(k)) continue;
+		if (!allowedKeySet.has(k)) continue;
 		if (v === null) {
 			sanitized.set(k, null);
 		} else {

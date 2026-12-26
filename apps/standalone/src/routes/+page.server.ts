@@ -4,10 +4,10 @@ import { canManageQueuePriority, getPriorityRule } from '$lib/server/queue-prior
 import { getYswsConfigOverride } from '$lib/server/ysws-config-store';
 import { store } from '$lib/server/store';
 import {
-	checkhostHealth,
-	gethostActivitySeries,
+	checkHostHealth,
+	getHostConnector,
 	type ActivityPoint
-} from '$lib/server/host';
+} from '$lib/server/connector';
 import type { PageServerLoad } from './$types';
 
 function computeMedian(values: number[]): number {
@@ -52,12 +52,12 @@ function buildDemoActivitySeries(days = 30): ActivityPoint[] {
 export const load: PageServerLoad = async ({ cookies }) => {
 	const [rawItems, dbHealth, reviewer] = await Promise.all([
 		store.listQueue(),
-		checkhostHealth(),
+		checkHostHealth(),
 		resolveReviewer(cookies)
 	]);
 	const usingMock = !dbHealth.configured && process.env.URTK_USE_MOCK === '1';
 	const activitySeries = dbHealth.connected
-		? await gethostActivitySeries(30)
+		? await (await getHostConnector()).getActivitySeries(30)
 		: usingMock
 			? buildDemoActivitySeries(30)
 			: [];

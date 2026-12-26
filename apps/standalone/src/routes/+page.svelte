@@ -423,11 +423,11 @@
 			{#if data.usingMock}
 				<span class="ov-conn is-mock" title="Using offline mock ships (URTK_USE_MOCK=1)">Demo</span>
 			{:else if !data.database.configured}
-				<span class="ov-conn is-off" title="Set HOST_DATABASE_URL in apps/standalone/.env">No DB</span>
+				<span class="ov-conn is-off" title="Set URTK_CONNECTOR in apps/standalone/.env">No DB</span>
 			{:else if !data.database.connected}
 				<span class="ov-conn is-err" title={data.database.error || 'Database unreachable'}>Offline</span>
 			{:else}
-				<span class="ov-conn is-live" title="Connected to host PostgreSQL">Live</span>
+				<span class="ov-conn is-live" title="Connected to host database">Live</span>
 			{/if}
 		</div>
 

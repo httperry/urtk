@@ -15,7 +15,7 @@ const MAX_SHIP_CACHE_ENTRIES = 25;
 
 /**
  * Browser-side ReviewAdapter backed by @urtk/standalone's server API routes
- * (which connect directly to the host PostgreSQL database when configured).
+ * (which delegate to the configured host connector via `URTK_CONNECTOR`).
  */
 export function createHttpAdapter(options: { emojisEndpoint?: string } = {}): ReviewAdapter {
 	const shipCache = new Map<string, { ship: ShipSnapshot; pastProjects: PastProject[]; preChecks: PreCheckResult[]; flags: ReviewFlag[] }>();

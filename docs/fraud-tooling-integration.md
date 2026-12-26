@@ -7,7 +7,7 @@ URTK intentionally keeps fraud-review tools, detection thresholds, and anti-chea
 - Public anti-cheat rules are trivial to game — keeping detection logic outside URTK protects every participating YSWS
 - Fraud review requires tighter RBAC, separate retention policies, and per-view audit logging that belong in the external tool
 - A bearer-authenticated JSON endpoint keeps URTK sandboxed with zero third-party executable code running inside the review app
-- Each YSWS chooses its own setup (external-tracker Inspect, code-tracker screening, Fraud Squad internal tools, or none at all)
+- Each YSWS chooses its own setup (external inspect tools, time-tracker screening, internal audit services, or none at all)
 
 ## Built-In Audit Endpoint (Disabled by Default)
 
@@ -45,21 +45,20 @@ Implementation: `apps/standalone/src/routes/api/audit/projects/[ship]/+server.ts
   "hours": {
     "rawHours": 8,
     "aiPercent": 18,
-    "source": "external-tracker + code-tracker + journal + lapses",
+    "source": "journal + lapses",
     "breakdown": []
   },
   "commitsCount": 14,
   "trackers": [
     {
       "trackerId": "external-tracker",
-      "label": "external-tracker",
+      "label": "External Tracker",
       "totalSeconds": 12600,
       "agentSeconds": 3960,
       "focusBreakdown": { "editing": 5544, "typing": 2772, "reading": 2394, "terminal": 1890 },
       "categories": { "coding": 6300, "aiCoding": 4536, "runningTests": 1764, "researching": 0 },
-      "code-trackerCrossCheck": { "seconds": 5922, "status": "ok" },
-      "trust": { "trustLevel": "green", "inspectScore": 8, "reviewNote": "..." },
-      "externalInspectUrl": "https://external-tracker.hackclub.com/inspect/projects/..."
+      "crossCheck": { "label": "Reference", "seconds": 5922, "status": "ok" },
+      "trust": { "trustLevel": "green", "inspectScore": 8, "reviewNote": "..." }
     }
   ]
 }
@@ -94,14 +93,14 @@ Implementation: `apps/standalone/src/routes/api/audit/projects/[ship]/+server.ts
 
 Each YSWS can adopt these manually if and when they coordinate with Fraud Squad:
 
-- **Deep-link out (`externalInspectUrl`):** Already rendered on the 2nd-pass `Time` tab (for example, *Open in external-tracker Inspect*). External tools own full timelines, raw anomaly flags, and view logs
+- **Deep-link out (`externalInspectUrl`):** Already rendered on the 2nd-pass `Time` tab (for example, *Open in &lt;Tracker&gt; Inspect*). External tools own full timelines, raw anomaly flags, and view logs
 - **Optional inbound status/hold webhook:** If agreed on later, accept only a minimal signed summary (`{ shipId, state: "clear" | "hold" | "flagged", trustScore?, note? }`) stored separately from first-pass review UI so URTK still holds no fraud heuristics
 - **Per-key scoping and request logging:** When moving beyond a single shared YSWS key, issue one hashed key per consumer with scopes (for example `audit:read`) and log every fetch with timestamp, consumer ID, and `shipId`
 - **Role gating:** Keep `trust`, `agentSeconds`, `focusBreakdown`, `reviewNote`, and external inspect links strictly behind second-pass or higher roles (`redactReportForPass()` already strips them server-side for first-pass reviewers)
 
 ## Security Checklist
 
-- Keep `URTK_AUDIT_API_KEY`, `TRACKER_API_KEY`, and `CODETRACKER_API_KEY` strictly server-side
+- Keep `URTK_AUDIT_API_KEY` and any external module API keys strictly server-side
 - Restrict `/api/audit/*` at the reverse proxy or firewall level when possible (VPN, IP allowlist, or mTLS)
 - Never return raw fraud heuristics, internal detection thresholds, or reviewer-only notes to first-pass endpoints
 - Never embed external third-party fraud UI bundles directly into URTK core

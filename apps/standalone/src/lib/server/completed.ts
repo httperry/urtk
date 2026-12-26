@@ -1,6 +1,5 @@
-import { Pool } from 'pg';
 import type { ProjectKind, ReturnSeverity } from '@urtk/types';
-import { ishostConfigured } from './host';
+import { getHostConnector, isHostConnectorConfigured } from './connector';
 
 export type CompletedReviewStatus = 'returned' | 'approved' | 'rejected' | 'pending_second_pass';
 
@@ -32,58 +31,6 @@ export interface CompletedReviewsResult {
 	error?: string;
 }
 
-let completedPool: Pool | null = null;
-let completedPoolUrl: string | undefined;
-
-function getDatabaseUrl(): string | undefined {
-	const raw = process.env.HOST_DATABASE_URL || process.env.DATABASE_URL;
-	return raw?.trim() || undefined;
-}
-
-function getReadOnlyPool(): Pool {
-	const url = getDatabaseUrl();
-	if (!url) {
-		throw new Error('HOST_DATABASE_URL is not configured');
-	}
-	if (!completedPool || completedPoolUrl !== url) {
-		const prev = completedPool;
-		completedPool = new Pool({
-			connectionString: url,
-			max: 5,
-			idleTimeoutMillis: 30_000,
-			connectionTimeoutMillis: 3_000
-		});
-		completedPool.on('error', (err) => {
-			console.error('[pg] completed pool idle client error', err);
-		});
-		completedPoolUrl = url;
-		if (prev) {
-			void prev.end().catch(() => {});
-		}
-	}
-	return completedPool;
-}
-
-function tierToNumber(tier: string | null | undefined): number | undefined {
-	if (!tier) return undefined;
-	const m = /^tier(\d+)$/.exec(tier);
-	return m ? Number(m[1]) : undefined;
-}
-
-function joinName(first: string | null | undefined, last: string | null | undefined, fallback: string): string {
-	return [first, last].filter(Boolean).join(' ').trim() || fallback;
-}
-
-function normalizeSeverity(val: string | null | undefined): ReturnSeverity | undefined {
-	if (val === 'low' || val === 'medium' || val === 'high') return val;
-	return undefined;
-}
-
-/**
- * Builds an ISO timestamp anchored to `daysAgo` calendar days before today
- * at the given local-friendly hour/minute (UTC-based offset with fixed clock times
- * so intra-day completion order is unmistakable across any run date).
- */
 function relativeIso(daysAgo: number, hours: number, minutes: number): string {
 	const now = new Date();
 	const d = new Date(
@@ -231,7 +178,7 @@ export function buildMockCompletedReviews(): CompletedReviewItem[] {
 			returnSeverity: 'medium',
 			hoursLogged: 16.0,
 			completedAt: relativeIso(1, 10, 14),
-			note: 'Good prototype, but live demo throws a 500 on large commits and code-tracker session notes need clearer breakdown.'
+			note: 'Good prototype, but live demo throws a 500 on large commits and session notes need clearer breakdown.'
 		},
 
 		// 3 days ago (4 reviews)
@@ -367,192 +314,30 @@ export function buildMockCompletedReviews(): CompletedReviewItem[] {
 	];
 }
 
-interface CompletedRow {
-	id: number;
-	status: string;
-	reviewed_at: Date | null;
-	second_pass_reviewed_at: Date | null;
-	updated_at: Date;
-	created_at: Date;
-	claimed_hours: string | null;
-	approved_hours: string | null;
-	tier_at_review: string | null;
-	note_to_maker: string | null;
-	internal_notes: string | null;
-	project_name: string;
-	project_kind: ProjectKind;
-	project_tier: string | null;
-	cover_image_url: string | null;
-	tracked_seconds: number;
-	maker_first: string | null;
-	maker_last: string | null;
-	maker_avatar_url: string | null;
-	rev_first: string | null;
-	rev_last: string | null;
-	rev_avatar_url: string | null;
-	sp_first: string | null;
-	sp_last: string | null;
-	sp_avatar_url: string | null;
-	return_severity: string | null;
-}
-
-const COMPLETED_REVIEWS_SQL = `
-	SELECT
-		s.id,
-		s.status,
-		s.reviewed_at,
-		s.second_pass_reviewed_at,
-		s.updated_at,
-		s.created_at,
-		s.claimed_hours,
-		s.approved_hours,
-		s.tier_at_review,
-		s.note_to_maker,
-		s.internal_notes,
-		p.name AS project_name,
-		p.kind AS project_kind,
-		p.tier AS project_tier,
-		p.cover_image_url,
-		p.tracked_seconds,
-		u.first_name AS maker_first,
-		u.last_name AS maker_last,
-		u.slack_avatar_url AS maker_avatar_url,
-		ru.first_name AS rev_first,
-		ru.last_name AS rev_last,
-		ru.slack_avatar_url AS rev_avatar_url,
-		spu.first_name AS sp_first,
-		spu.last_name AS sp_last,
-		spu.slack_avatar_url AS sp_avatar_url,
-		(
-			SELECT ae.details->>'returnSeverity'
-			FROM audit_events ae
-			WHERE ae.target_type = 'ship'
-				AND ae.target_id = s.id::text
-				AND ae.details->>'returnSeverity' IN ('low', 'medium', 'high')
-			ORDER BY ae.created_at DESC
-			LIMIT 1
-		) AS return_severity
-	FROM ships s
-	INNER JOIN projects p ON p.id = s.project_id
-	INNER JOIN users u ON u.id = p.user_id
-	LEFT JOIN users ru ON ru.id = s.reviewed_by_id
-	LEFT JOIN users spu ON spu.id = s.second_pass_reviewed_by_id
-	WHERE p.deleted_at IS NULL
-		AND (
-			s.status = 'sent_back'
-			OR s.status = 'rejected'
-			OR (s.status IN ('approved', 'approved_with_hours_cut') AND s.second_pass_reviewed_at IS NOT NULL)
-			OR (s.status = 'pending' AND s.reviewed_at IS NOT NULL AND s.second_pass_reviewed_at IS NULL)
-		)
-	ORDER BY
-		CASE
-			WHEN s.status = 'pending' THEN s.reviewed_at
-			ELSE COALESCE(s.second_pass_reviewed_at, s.reviewed_at, s.updated_at, s.created_at)
-		END DESC,
-		s.id DESC
-	LIMIT 500
-`;
-
-function mapRowToItem(row: CompletedRow): CompletedReviewItem {
-	const shipId = `ue-${row.id}`;
-	let status: CompletedReviewStatus;
-	let completedDate: Date;
-	let isSecondPassDone: boolean | undefined;
-
-	// Main (1st-pass) reviewer always keeps primary credit
-	const reviewerName = joinName(
-		row.rev_first ?? row.sp_first,
-		row.rev_last ?? row.sp_last,
-		'Reviewer'
-	);
-	const reviewerAvatarUrl = row.rev_avatar_url ?? row.sp_avatar_url ?? undefined;
-
-	// 2nd-pass QA reviewer tracked separately (only shown when present)
-	const hasSecondPassReviewer = Boolean(row.sp_first || row.sp_last);
-	const secondPassReviewerName = hasSecondPassReviewer
-		? joinName(row.sp_first, row.sp_last, '2nd pass')
-		: undefined;
-	const secondPassReviewerAvatarUrl = hasSecondPassReviewer
-		? row.sp_avatar_url ?? undefined
-		: undefined;
-
-	if (row.status === 'pending') {
-		status = 'pending_second_pass';
-		completedDate = row.reviewed_at ?? row.updated_at ?? row.created_at;
-		isSecondPassDone = false;
-	} else if (row.status === 'sent_back') {
-		status = 'returned';
-		completedDate = row.second_pass_reviewed_at ?? row.reviewed_at ?? row.updated_at ?? row.created_at;
-		isSecondPassDone = Boolean(row.second_pass_reviewed_at);
-	} else if (row.status === 'rejected') {
-		status = 'rejected';
-		completedDate = row.second_pass_reviewed_at ?? row.reviewed_at ?? row.updated_at ?? row.created_at;
-		isSecondPassDone = Boolean(row.second_pass_reviewed_at);
-	} else {
-		// Only reachable when status IN ('approved', 'approved_with_hours_cut') AND second_pass_reviewed_at IS NOT NULL
-		status = 'approved';
-		completedDate = row.second_pass_reviewed_at ?? row.reviewed_at ?? row.updated_at ?? row.created_at;
-		isSecondPassDone = true;
-	}
-
-	const parsedClaimed =
-		row.claimed_hours !== null && row.claimed_hours.trim() !== ''
-			? Number(row.claimed_hours)
-			: undefined;
-	const rawHours =
-		parsedClaimed !== undefined && Number.isFinite(parsedClaimed)
-			? parsedClaimed
-			: row.tracked_seconds > 0
-				? Math.round((row.tracked_seconds / 3600) * 10) / 10
-				: undefined;
-	const parsedApproved =
-		row.approved_hours !== null && row.approved_hours.trim() !== ''
-			? Number(row.approved_hours)
-			: undefined;
-	const approvedHours =
-		parsedApproved !== undefined && Number.isFinite(parsedApproved) ? parsedApproved : undefined;
-	const note = (row.note_to_maker || row.internal_notes || '').trim() || undefined;
-
-	return {
-		id: shipId,
-		shipId,
-		projectName: row.project_name,
-		kind: row.project_kind,
-		tier: tierToNumber(row.tier_at_review ?? row.project_tier),
-		coverImageUrl: row.cover_image_url ?? undefined,
-		makerName: joinName(row.maker_first, row.maker_last, 'Unknown Maker'),
-		makerAvatarUrl: row.maker_avatar_url ?? undefined,
-		reviewerName,
-		reviewerAvatarUrl,
-		secondPassReviewerName,
-		secondPassReviewerAvatarUrl,
-		status,
-		returnSeverity: status === 'returned' ? normalizeSeverity(row.return_severity) : undefined,
-		hoursLogged: rawHours && rawHours > 0 ? rawHours : undefined,
-		approvedHours: approvedHours && approvedHours > 0 ? approvedHours : undefined,
-		completedAt: completedDate.toISOString(),
-		note,
-		isSecondPassDone
-	};
-}
-
 /**
- * Loads completed reviews along with source metadata and optional DB error details.
- * Strictly read-only against PostgreSQL.
+ * Loads completed reviews via the configured host connector, or mock data in dev.
  */
 export async function loadCompletedReviews(): Promise<CompletedReviewsResult> {
 	const allowMock = process.env.NODE_ENV !== 'production' && process.env.URTK_USE_MOCK === '1';
-	if (ishostConfigured()) {
+	if (isHostConnectorConfigured()) {
 		try {
-			const p = getReadOnlyPool();
-			const res = await p.query<CompletedRow>(COMPLETED_REVIEWS_SQL);
+			const connector = await getHostConnector();
+			const res = await connector.listCompletedReviews();
+			if (res.error && allowMock) {
+				return {
+					items: buildMockCompletedReviews(),
+					source: 'mock',
+					error: res.error
+				};
+			}
 			return {
-				items: res.rows.map(mapRowToItem),
-				source: 'database'
+				items: res.items,
+				source: 'database',
+				error: res.error
 			};
 		} catch (err) {
-			console.error('[pg] completed reviews query failed', err);
-			const message = 'Failed to load completed reviews from database';
+			console.error('[connector] completed reviews query failed', err);
+			const message = 'Failed to load completed reviews from host connector';
 			if (allowMock) {
 				return {
 					items: buildMockCompletedReviews(),
@@ -582,9 +367,7 @@ export async function loadCompletedReviews(): Promise<CompletedReviewsResult> {
 }
 
 /**
- * Fetches finished reviews classified into returned, approved (2nd pass complete only),
- * rejected, and pending_second_pass. Uses read-only PostgreSQL when configured or rich
- * mock data when URTK_USE_MOCK=1.
+ * Fetches finished reviews via the configured host connector (or mock data in dev).
  */
 export async function listCompletedReviews(): Promise<CompletedReviewItem[]> {
 	const result = await loadCompletedReviews();

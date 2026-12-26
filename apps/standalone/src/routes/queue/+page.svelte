@@ -560,11 +560,11 @@
 			{#if data.usingMock}
 				<span class="q-conn is-mock" title="Using offline mock ships (URTK_USE_MOCK=1)">Demo</span>
 			{:else if !data.database.configured}
-				<span class="q-conn is-off" title="Set HOST_DATABASE_URL in apps/standalone/.env">No DB</span>
+				<span class="q-conn is-off" title="Set URTK_CONNECTOR in apps/standalone/.env">No DB</span>
 			{:else if !data.database.connected}
 				<span class="q-conn is-err" title={data.database.error || 'Database unreachable'}>Offline</span>
 			{:else}
-				<span class="q-conn is-live" title="Connected to host PostgreSQL">Live</span>
+				<span class="q-conn is-live" title="Connected to host database">Live</span>
 			{/if}
 		</div>
 
@@ -949,11 +949,11 @@
 							{#if !data.database.configured && !data.usingMock}
 								<h2>No database connected</h2>
 								<p>
-									Set <code>HOST_DATABASE_URL</code> in <code>apps/standalone/.env</code> to load live ships from PostgreSQL, or run with <code>URTK_USE_MOCK=1</code> for sample data
+									Set <code>URTK_CONNECTOR</code> in <code>apps/standalone/.env</code> to load live ships from your host connector, or run with <code>URTK_USE_MOCK=1</code> for sample data
 								</p>
 							{:else if data.database.configured && !data.database.connected}
 								<h2>Can't reach PostgreSQL</h2>
-								<p>{data.database.error || 'Verify that the host PostgreSQL server is running'}</p>
+								<p>{data.database.error || 'Verify that your host database connector is reachable'}</p>
 							{:else if queuePass === 'second_pass' && preparedSecondPassItems.length === 0}
 								<h2>No second-pass ships</h2>
 								<p>No submissions are currently held for second-pass review</p>

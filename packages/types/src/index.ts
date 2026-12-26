@@ -157,9 +157,9 @@ export interface PastProjectsProvider {
 export interface HoursSegment {
 	label: string;
 	hours: number;
-	kind?: 'journal' | 'code-tracker' | 'external-tracker' | 'lapses' | 'wakatime' | 'other' | (string & {});
+	kind?: 'journal' | 'lapses' | 'other' | (string & {});
 	note?: string;
-	/** Optional AI-assisted portion in hours (e.g. from external-tracker). */
+	/** Optional AI-assisted portion in hours (e.g. from an external tracker module). */
 	aiHours?: number;
 	/** Optional human-authored portion in hours. */
 	humanHours?: number;
@@ -176,7 +176,7 @@ export type TimeTrackerCapability =
 	| 'projects'
 	| 'manual_journal';
 
-/** Normalized summary shape shared by code-tracker, external-tracker, Lapse, and custom trackers. */
+/** Normalized summary shape shared by built-in and external time trackers. */
 export interface TimeTrackerSummary {
 	trackerId: string;
 	label: string;

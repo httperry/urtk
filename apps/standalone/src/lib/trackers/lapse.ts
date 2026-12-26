@@ -1,4 +1,4 @@
-import { ishostConfigured } from '$lib/server/host';
+import { isHostConnectorConfigured } from '$lib/server/connector';
 import {
 	buildActivityDaysFromSpans,
 	type TimeTrackerAdapter,
@@ -28,7 +28,7 @@ export const lapseAdapter: TimeTrackerAdapter = {
 	capabilities: ['timelapse', 'sessions'],
 	isConfigured() {
 		return (
-			ishostConfigured() ||
+			isHostConnectorConfigured() ||
 			(process.env.NODE_ENV !== 'production' && process.env.URTK_USE_MOCK === '1')
 		);
 	},

@@ -165,10 +165,9 @@ MIT — see [LICENSE](${MU_ATLAS_BLOB}/LICENSE).
 		coverImageUrl: `${MU_ATLAS_RAW}/Resources/PCB_Images/Screenshot%202026-10-24%20120139.png`,
 		hours: {
 			rawHours: 23.0,
-			source: 'journal + code-tracker + lapses',
+			source: 'journal + lapses',
 			breakdown: [
-				{ label: 'Journal', hours: 15, kind: 'journal', note: 'Schematic, PCB layout, and FreeCAD enclosure logs' },
-				{ label: 'code-tracker', hours: 3, kind: 'code-tracker', note: 'QMK keymap & firmware coding' },
+				{ label: 'Journal', hours: 18, kind: 'journal', note: 'Schematic, PCB layout, and FreeCAD enclosure logs' },
 				{ label: 'Lapses', hours: 5, kind: 'lapses', note: 'Captured KiCad & FreeCAD timelapse sessions' }
 			]
 		},
@@ -487,19 +486,10 @@ cargo install --path .
 		hours: {
 			rawHours: 8.0,
 			aiPercent: 18,
-			source: 'external-tracker + code-tracker + journal + lapses',
+			source: 'journal + lapses',
 			breakdown: [
-				{
-					label: 'external-tracker',
-					hours: 3.5,
-					kind: 'external-tracker',
-					humanHours: 2.4,
-					aiHours: 1.1,
-					note: 'Focus & agent-assisted CLI coding tracked in external-tracker'
-				},
-				{ label: 'code-tracker', hours: 2.5, kind: 'code-tracker', note: 'CLI implementation & state machine' },
-				{ label: 'Journal', hours: 1, kind: 'journal', note: 'Architecture & test notes' },
-				{ label: 'Lapses', hours: 1, kind: 'lapses', note: 'Terminal demo recording' }
+				{ label: 'Journal', hours: 6, kind: 'journal', note: 'Architecture & test notes' },
+				{ label: 'Lapses', hours: 2, kind: 'lapses', note: 'Terminal demo recording' }
 			]
 		},
 		pastReviews: [

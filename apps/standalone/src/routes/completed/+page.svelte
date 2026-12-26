@@ -347,11 +347,11 @@
 			{#if data.usingMock}
 				<span class="c-conn is-mock" title="Using offline mock completed reviews (URTK_USE_MOCK=1)">Demo</span>
 			{:else if !data.database.configured}
-				<span class="c-conn is-off" title="Set HOST_DATABASE_URL in apps/standalone/.env">No DB</span>
+				<span class="c-conn is-off" title="Set URTK_CONNECTOR in apps/standalone/.env">No DB</span>
 			{:else if !data.database.connected || data.completedError}
 				<span class="c-conn is-err" title={data.completedError || data.database.error || 'Database unreachable'}>Offline</span>
 			{:else}
-				<span class="c-conn is-live" title="Connected to host PostgreSQL (read-only)">Live</span>
+				<span class="c-conn is-live" title="Connected to host database (read-only)">Live</span>
 			{/if}
 		</div>
 
@@ -645,7 +645,7 @@
 							{#if !data.database.configured && !data.usingMock}
 								<h2>No database connected</h2>
 								<p>
-									Set <code>HOST_DATABASE_URL</code> in <code>apps/standalone/.env</code> to load live completed reviews from PostgreSQL, or run with <code>URTK_USE_MOCK=1</code> for sample data
+									Set <code>URTK_CONNECTOR</code> in <code>apps/standalone/.env</code> to load live completed reviews from your host connector, or run with <code>URTK_USE_MOCK=1</code> for sample data
 								</p>
 							{:else if data.completedError}
 								<h2>Can't reach PostgreSQL</h2>

@@ -17,17 +17,10 @@ import { createMockAdapter } from '../mock-adapter';
 import { buildMockCompletedReviews, type CompletedReviewItem } from './completed';
 import { engineDiff, engineInspect, enginePrechecks } from './engine';
 import {
-	addhostFlag,
-	gethostShip,
-	gethostShipMakerIdentity,
-	ishostConfigured,
-	listhostQueue,
-	reopenhostShip,
-	resolvehostFlag,
-	submithostDecision,
-	hostShipExists,
-	type hostShipMakerIdentity
-} from './host';
+	getHostConnector,
+	isHostConnectorConfigured,
+	type HostOwnerIdentity
+} from './connector';
 
 const MAX_CHECKS_SHIPS = 500;
 
@@ -93,7 +86,7 @@ class ReviewStore {
 	private shouldUseMock(): boolean {
 		return (
 			process.env.NODE_ENV !== 'production' &&
-			!ishostConfigured() &&
+			!isHostConnectorConfigured() &&
 			process.env.URTK_USE_MOCK === '1'
 		);
 	}
@@ -128,8 +121,9 @@ class ReviewStore {
 	}
 
 	async listQueue(stageFilter?: string): Promise<QueueItem[]> {
-		if (ishostConfigured()) {
-			return listhostQueue(stageFilter);
+		if (isHostConnectorConfigured()) {
+			const connector = await getHostConnector();
+			return connector.listQueue(stageFilter);
 		}
 		if (!this.shouldUseMock()) {
 			return [];
@@ -168,8 +162,9 @@ class ReviewStore {
 	}
 
 	async getShip(id: string) {
-		if (ishostConfigured()) {
-			const data = await gethostShip(id);
+		if (isHostConnectorConfigured()) {
+			const connector = await getHostConnector();
+			const data = await connector.getShip(id);
 			if (!data) return null;
 			const savedChecks = this.checksByShip.get(id);
 			return {
@@ -248,13 +243,13 @@ class ReviewStore {
 			repoUrl: `https://github.com/hackclub/${item.id}`,
 			hours: {
 				rawHours,
-				source: 'code-tracker',
+				source: 'journal + lapses',
 				breakdown:
 					rawHours > 0
 						? [
 								{
-									label: 'code-tracker',
-									kind: 'code-tracker',
+									label: 'Journal',
+									kind: 'journal',
 									hours: Math.round(rawHours * 0.65 * 10) / 10
 								},
 								{
@@ -428,8 +423,9 @@ class ReviewStore {
 	}
 
 	async saveCheck(shipId: string, rubricId: string, passed: boolean, note?: string) {
-		if (ishostConfigured()) {
-			const exists = await hostShipExists(shipId);
+		if (isHostConnectorConfigured()) {
+			const connector = await getHostConnector();
+			const exists = await connector.shipExists(shipId);
 			if (!exists) return false;
 			let map = this.checksByShip.get(shipId);
 			if (!map) {
@@ -452,8 +448,9 @@ class ReviewStore {
 	}
 
 	async addFlag(shipId: string, flag: NewReviewFlag): Promise<ReviewFlag | null> {
-		if (ishostConfigured()) {
-			return addhostFlag(shipId, flag);
+		if (isHostConnectorConfigured()) {
+			const connector = await getHostConnector();
+			return connector.addFlag(shipId, flag);
 		}
 		if (!this.shouldUseMock()) return null;
 		await this.ensureSeeded();
@@ -472,8 +469,9 @@ class ReviewStore {
 	}
 
 	async resolveFlag(shipId: string, flagId: string): Promise<boolean> {
-		if (ishostConfigured()) {
-			return resolvehostFlag(shipId, flagId);
+		if (isHostConnectorConfigured()) {
+			const connector = await getHostConnector();
+			return connector.resolveFlag(shipId, flagId);
 		}
 		if (!this.shouldUseMock()) return false;
 		await this.ensureSeeded();
@@ -491,8 +489,9 @@ class ReviewStore {
 		actor?: { userId?: number; slackId?: string },
 		options?: { allowOverride?: boolean }
 	): Promise<boolean> {
-		if (ishostConfigured()) {
-			return submithostDecision(shipId, decision, actor, options);
+		if (isHostConnectorConfigured()) {
+			const connector = await getHostConnector();
+			return connector.submitDecision(shipId, decision, actor, options);
 		}
 		if (!this.shouldUseMock()) return false;
 		await this.ensureSeeded();
@@ -534,8 +533,9 @@ class ReviewStore {
 		target: 'first_pass' | 'second_pass',
 		actor?: { userId?: number; slackId?: string }
 	): Promise<'ok' | 'not_found' | 'unsupported'> {
-		if (ishostConfigured()) {
-			return reopenhostShip(shipId, target, actor);
+		if (isHostConnectorConfigured()) {
+			const connector = await getHostConnector();
+			return connector.reopenShip(shipId, target, actor);
 		}
 		if (!this.shouldUseMock()) return 'not_found';
 		await this.ensureSeeded();
@@ -615,9 +615,10 @@ class ReviewStore {
 	/** Server-only lookup of a ship owner's unique identifiers for self-review prevention. */
 	async getShipOwnerIdentity(
 		id: string
-	): Promise<Partial<hostShipMakerIdentity> | null> {
-		if (ishostConfigured()) {
-			return await gethostShipMakerIdentity(id);
+	): Promise<Partial<HostOwnerIdentity> | null> {
+		if (isHostConnectorConfigured()) {
+			const connector = await getHostConnector();
+			return await connector.getShipOwnerIdentity(id);
 		}
 		if (!this.shouldUseMock()) return null;
 		await this.ensureSeeded();

@@ -1,27 +1,32 @@
 import type { MakerQuery, PastProject, PastProjectsProvider } from '@urtk/types';
+import { getExternalPastProjectsProviders } from '$lib/server/modules';
 import { getResolvedYswsConfig } from '$lib/server/ysws-config-store';
-import { createpast-projectsProvider } from './past-projects';
 
 function env(name: string): string | undefined {
-	return (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env?.[name];
+	return (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env?.[
+		name
+	];
 }
 
-function getProviders(): PastProjectsProvider[] {
+async function getProviders(): Promise<PastProjectsProvider[]> {
 	const cfg = getResolvedYswsConfig();
-	const raw = (env('PAST_PROJECTS_PROVIDER') ?? 'past-projects').trim().toLowerCase();
-	const names = raw.split(',').map((s) => s.trim()).filter(Boolean);
-	const out: PastProjectsProvider[] = [];
-	for (const name of names) {
-		if (name === 'past-projects' && cfg.disabledModules?.includes('past-projects') !== true) {
-			const past-projectsUrl = (env('PAST_PROJECTS_BASE_URL') || env('PAST_PROJECTS_API_URL') || '').trim();
-			if (past-projectsUrl) out.push(createpast-projectsProvider(past-projectsUrl));
-		}
-	}
-	return out;
+	const disabled = new Set(cfg.disabledModules ?? []);
+	const loaded = await getExternalPastProjectsProviders();
+	const rawFilter = (env('PAST_PROJECTS_PROVIDER') || '').trim().toLowerCase();
+	const allowed = rawFilter
+		? new Set(rawFilter.split(',').map((s) => s.trim()).filter(Boolean))
+		: null;
+
+	return loaded.filter((provider) => {
+		const id = provider.id.toLowerCase();
+		if (disabled.has(id)) return false;
+		if (allowed && !allowed.has(id)) return false;
+		return true;
+	});
 }
 
 export async function searchPastProjects(maker: MakerQuery): Promise<PastProject[]> {
-	const providers = getProviders();
+	const providers = await getProviders();
 	if (providers.length === 0) return [];
 
 	const results = await Promise.all(providers.map((p) => p.search(maker).catch(() => [])));

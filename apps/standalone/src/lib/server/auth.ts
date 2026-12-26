@@ -1,23 +1,22 @@
 import type { Cookies } from '@sveltejs/kit';
 import {
-	gethostReviewerRoles,
-	gethostSessionUser,
-	ishostConfigured,
-	type hostSessionUser
-} from './host';
+	getHostConnector,
+	isHostConnectorConfigured,
+	type HostSessionUser
+} from './connector';
 
 export const SESSION_COOKIE_NAME = 'session';
 
 export function isMockDevMode(): boolean {
 	return (
 		process.env.NODE_ENV !== 'production' &&
-		!ishostConfigured() &&
+		!isHostConnectorConfigured() &&
 		process.env.URTK_USE_MOCK === '1'
 	);
 }
 
 /**
- * Returns true when the user holds at least one reviewer/staff role from `team_members.roles`.
+ * Returns true when the user holds at least one reviewer/staff role from the host connector.
  */
 export function hasAnyReviewerRole(roles: string[] | undefined | null): boolean {
 	if (!Array.isArray(roles)) return false;
@@ -25,14 +24,15 @@ export function hasAnyReviewerRole(roles: string[] | undefined | null): boolean 
 }
 
 /**
- * Resolves the signed-in reviewer from host's shared HCA `session` cookie
+ * Resolves the signed-in reviewer from the host program's shared `session` cookie
  * when hosted on the same domain (e.g. under /review). Falls back to optional env
  * vars only in local non-production development when no session cookie is present.
  */
-export async function resolveReviewer(cookies: Cookies): Promise<hostSessionUser | null> {
+export async function resolveReviewer(cookies: Cookies): Promise<HostSessionUser | null> {
 	const token = cookies.get(SESSION_COOKIE_NAME);
-	if (token) {
-		const user = await gethostSessionUser(token);
+	if (token && isHostConnectorConfigured()) {
+		const connector = await getHostConnector();
+		const user = await connector.resolveSessionUser(token);
 		if (user) return user;
 	}
 
@@ -40,8 +40,8 @@ export async function resolveReviewer(cookies: Cookies): Promise<hostSessionUser
 		return null;
 	}
 
-	const envSlackId = process.env.HOST_REVIEWER_SLACK_ID?.trim() || undefined;
-	const envUserIdRaw = process.env.HOST_REVIEWER_USER_ID?.trim();
+	const envSlackId = process.env.URTK_REVIEWER_SLACK_ID?.trim() || undefined;
+	const envUserIdRaw = process.env.URTK_REVIEWER_USER_ID?.trim();
 	const parsedUserId =
 		envUserIdRaw && /^\d+$/.test(envUserIdRaw) ? Number(envUserIdRaw) : undefined;
 	const envUserId =
@@ -62,7 +62,10 @@ export async function resolveReviewer(cookies: Cookies): Promise<hostSessionUser
 		return null;
 	}
 
-	const roles = envSlackId ? await gethostReviewerRoles(envSlackId) : [];
+	const roles =
+		envSlackId && isHostConnectorConfigured()
+			? await (await getHostConnector()).getReviewerRoles(envSlackId)
+			: [];
 	return {
 		userId: envUserId ? String(envUserId) : envSlackId ?? 'local',
 		numericUserId: envUserId ?? 0,

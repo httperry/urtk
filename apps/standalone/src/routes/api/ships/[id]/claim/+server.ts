@@ -5,15 +5,14 @@ import {
 	SELF_REVIEW_BLOCKED_ERROR
 } from '$lib/server/self-review';
 import {
-	claimhostShip,
-	ishostConfigured,
-	releasehostClaim,
+	getHostConnector,
+	isHostConnectorConfigured,
 	REVIEW_LOCK_MINUTES
-} from '$lib/server/host';
+} from '$lib/server/connector';
 import type { RequestHandler } from './$types';
 
 export const POST: RequestHandler = async ({ params, cookies }) => {
-	if (!ishostConfigured()) {
+	if (!isHostConnectorConfigured()) {
 		if (isMockDevMode()) {
 			return json({
 				mine: true,
@@ -30,7 +29,8 @@ export const POST: RequestHandler = async ({ params, cookies }) => {
 	if (await isSelfReviewBlockedForShip(params.id, reviewer)) {
 		return json({ error: SELF_REVIEW_BLOCKED_ERROR }, { status: 403 });
 	}
-	const result = await claimhostShip(params.id, reviewer.numericUserId);
+	const connector = await getHostConnector();
+	const result = await connector.claimShip(params.id, reviewer.numericUserId);
 	if (!result.mine) {
 		return json(result, { status: 409 });
 	}
@@ -38,7 +38,7 @@ export const POST: RequestHandler = async ({ params, cookies }) => {
 };
 
 export const DELETE: RequestHandler = async ({ params, cookies }) => {
-	if (!ishostConfigured()) {
+	if (!isHostConnectorConfigured()) {
 		if (isMockDevMode()) {
 			return json({ ok: true });
 		}
@@ -48,6 +48,7 @@ export const DELETE: RequestHandler = async ({ params, cookies }) => {
 	if (!reviewer || !reviewer.numericUserId) {
 		return json({ error: 'Sign in with your HCA session to release this claim.' }, { status: 401 });
 	}
-	await releasehostClaim(params.id, reviewer.numericUserId);
+	const connector = await getHostConnector();
+	await connector.releaseClaim(params.id, reviewer.numericUserId);
 	return json({ ok: true });
 };

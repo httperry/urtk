@@ -283,32 +283,14 @@
 		{ id: 'Security & audit', label: 'Security' }
 	];
 
-	const MODULE_CATALOG: ModuleDef[] = [
-		{
-			id: 'external-tracker',
-			name: 'external-tracker',
-			category: 'Time tracker',
-			description: 'Coding and AI time tracking via Read API & Inspect API with server-side pass redaction',
-			adapterKind: 'builtin',
-			requiredEnv: ['TRACKER_API_KEY'],
-			trackerId: 'external-tracker'
-		},
-		{
-			id: 'code-tracker',
-			name: 'code-tracker',
-			category: 'Time tracker',
-			description: 'Heartbeat coding stats, languages, projects, and 252-day activity overlay',
-			adapterKind: 'builtin',
-			requiredEnv: ['CODETRACKER_URL'],
-			trackerId: 'code-tracker'
-		},
+	const BUILTIN_MODULE_CATALOG: ModuleDef[] = [
 		{
 			id: 'journal',
 			name: 'Journal',
 			category: 'Time tracker',
-			description: 'Live devlog entries loaded from the host journal_entries table with 252-day heatmap',
+			description: 'Live devlog entries loaded from the configured host connector with 252-day heatmap',
 			adapterKind: 'builtin',
-			requiredEnv: ['HOST_DATABASE_URL'],
+			requiredEnv: ['URTK_CONNECTOR'],
 			trackerId: 'journal'
 		},
 		{
@@ -317,16 +299,8 @@
 			category: 'Time tracker',
 			description: 'Timelapse video clips linked in journal_entries.lapse_url with session stats and heatmap',
 			adapterKind: 'builtin',
-			requiredEnv: ['HOST_DATABASE_URL'],
+			requiredEnv: ['URTK_CONNECTOR'],
 			trackerId: 'lapses'
-		},
-		{
-			id: 'past-projects',
-			name: 'past-projects Past Projects',
-			category: 'Past projects',
-			description: 'Fetches a maker prior ships inside the Past Projects tab',
-			adapterKind: 'builtin',
-			requiredEnv: ['PAST_PROJECTS_BASE_URL']
 		},
 		{
 			id: 'hw-viewer',
@@ -354,6 +328,28 @@
 		}
 	];
 
+	let MODULE_CATALOG = $derived<ModuleDef[]>([
+		...BUILTIN_MODULE_CATALOG,
+		...(data.loadedModules ?? []).map((m) => ({
+			id: m.id,
+			name: m.name,
+			category: (
+				m.category === 'Time tracker' ||
+				m.category === 'Past projects' ||
+				m.category === 'Hardware / EDA' ||
+				m.category === 'Integration'
+					? m.category
+					: m.kind === 'past_projects'
+						? 'Past projects'
+						: 'Time tracker'
+			) as ModuleDef['category'],
+			description: m.description,
+			adapterKind: 'external' as const,
+			requiredEnv: m.requiredEnv,
+			trackerId: m.trackerId
+		}))
+	]);
+
 	// Custom sandboxed module installer
 	let customModName = $state('');
 	let customModType = $state<'iframe' | 'link'>('iframe');
@@ -378,7 +374,7 @@
 		{ id: 'hardware', label: 'Hardware' },
 		{ id: 'software', label: 'Software' }
 	];
-	const BUILTIN_TRACKERS = new Set(['external-tracker', 'code-tracker', 'journal', 'lapses']);
+	const BUILTIN_TRACKERS = new Set(['journal', 'lapses']);
 
 	const NAV_SECTIONS: Array<{
 		id: ConfigSectionId;
@@ -386,11 +382,11 @@
 		keywords: string[];
 	}> = [
 		{ id: 'general', label: 'General', keywords: ['program', 'name', 'id', 'express', 'date', 'queue', 'self-review', 'prevent', 'policy'] },
-		{ id: 'modules', label: 'Modules', keywords: ['install', 'plugin', 'adapter', 'external-tracker', 'code-tracker', 'past-projects', 'eda', 'audit'] },
+		{ id: 'modules', label: 'Modules', keywords: ['install', 'plugin', 'adapter', 'tracker', 'external', 'eda', 'audit'] },
 		{ id: 'environment', label: 'Environment', keywords: ['env', 'secret', 'api key', 'database', 'url', 'token', 'dotenv'] },
 		{ id: 'review-tabs', label: 'Review tabs', keywords: ['bottom', 'sidebar', 'tab', 'custom', 'hide', 'order'] },
 		{ id: 'overview-queue', label: 'Overview & queue', keywords: ['kpi', 'card', 'filter', 'section', 'priority'] },
-		{ id: 'trackers', label: 'Time trackers', keywords: ['external-tracker', 'code-tracker', 'journal', 'lapses', 'color'] },
+		{ id: 'trackers', label: 'Time trackers', keywords: ['journal', 'lapses', 'external', 'color'] },
 		{ id: 'search', label: 'Search & pages', keywords: ['global', 'placeholder', 'endpoint', 'group', 'page', 'link'] },
 		{ id: 'checklist', label: "Reviewer's checklist", keywords: ['checklist', 'rubric', 'criterion', 'hardware', 'software', 'required'] },
 		{ id: 'json', label: 'JSON & reset', keywords: ['export', 'import', 'download', 'reset', 'override'] }
@@ -801,13 +797,11 @@
 
 	function isModuleInstalled(mod: ModuleDef): boolean {
 		if (mod.trackerId) {
-			return draft.timeTrackers.some((t) => t.id === mod.trackerId && t.visible !== false);
+			const explicit = draft.timeTrackers.find((t) => t.id === mod.trackerId);
+			return explicit ? explicit.visible !== false : !(draft.disabledModules ?? []).includes(mod.id);
 		}
-		if (mod.id === 'past-projects') {
-			return !(draft.disabledModules ?? []).includes('past-projects');
-		}
-		if (mod.id === 'hw-viewer') {
-			return !(draft.disabledModules ?? []).includes('hw-viewer');
+		if (mod.category === 'Past projects' || mod.id === 'hw-viewer') {
+			return !(draft.disabledModules ?? []).includes(mod.id);
 		}
 		if (mod.id === 'audit-api') return Boolean(data.auditEnabled || envStatusMap['URTK_AUDIT_API_KEY']?.isSet);
 		if (mod.id === 'eda-drc') return Boolean(data.engine?.ok);
@@ -843,7 +837,7 @@
 		if (!installed) return { label: 'Uninstalled', tone: 'idle' };
 		const missing = missingEnvForModule(mod);
 		if (missing.length > 0) {
-			if (data.usingMock && (mod.id === 'journal' || mod.id === 'lapses' || mod.id === 'external-tracker' || mod.id === 'code-tracker')) {
+			if (data.usingMock && mod.trackerId) {
 				return { label: 'Demo mode', tone: 'ok' };
 			}
 			return { label: 'Needs env', tone: 'warn' };
@@ -856,7 +850,7 @@
 	}
 
 	async function toggleModuleInstall(mod: ModuleDef) {
-		if (mod.id === 'past-projects' || mod.id === 'hw-viewer') {
+		if (mod.category === 'Past projects' || mod.id === 'hw-viewer') {
 			const cur = new Set(draft.disabledModules ?? []);
 			if (cur.has(mod.id)) cur.delete(mod.id);
 			else cur.add(mod.id);
@@ -1223,7 +1217,7 @@
 						<section class="cf-tray">
 							<div class="cf-empty-search">
 								<strong>No config items match "{filterQuery.trim()}"</strong>
-								<span>Try searching for external-tracker, env, tab, checklist, or express</span>
+								<span>Try searching for tracker, env, tab, checklist, or express</span>
 								<button type="button" class="cf-btn" onclick={() => (filterQuery = '')}>Clear search</button>
 							</div>
 						</section>
@@ -1530,7 +1524,7 @@
 						<div class="cf-tray-head">
 							<span class="cf-head-ico">
 								<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/></svg>
-								<h2>Built-in modules</h2>
+								<h2>Installed modules</h2>
 							</span>
 							<span class="cf-pill">{MODULE_CATALOG.filter((m) => isModuleInstalled(m)).length} / {MODULE_CATALOG.length} active</span>
 						</div>
@@ -1560,7 +1554,7 @@
 										</div>
 									{/if}
 									<div class="cf-mod-actions">
-										{#if mod.trackerId || mod.id === 'past-projects' || mod.id === 'hw-viewer'}
+										{#if mod.trackerId || mod.category === 'Past projects' || mod.id === 'hw-viewer'}
 											<button
 												type="button"
 												class={installed ? 'cf-btn' : 'cf-btn-primary'}
@@ -1578,7 +1572,7 @@
 												Configure env
 											</button>
 										{/if}
-										{#if missing.length > 0 && (mod.trackerId || mod.id === 'past-projects' || mod.id === 'hw-viewer')}
+										{#if missing.length > 0 && (mod.trackerId || mod.category === 'Past projects' || mod.id === 'hw-viewer')}
 											<button
 												type="button"
 												class="cf-link-btn"
@@ -1586,7 +1580,7 @@
 													envGroupFilter =
 														mod.id === 'journal' || mod.id === 'lapses'
 															? 'Database'
-															: mod.id === 'past-projects' || mod.id === 'hw-viewer'
+															: mod.category === 'Past projects' || mod.id === 'hw-viewer'
 																? 'Services & engine'
 																: 'Time trackers';
 													void goto('/config/environment');

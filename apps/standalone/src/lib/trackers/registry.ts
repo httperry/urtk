@@ -1,7 +1,6 @@
+import { getExternalTrackerAdapters } from '$lib/server/modules';
 import { getEnabledTimeTrackers, resolveYswsConfig, type YswsConfig } from '$lib/ysws-config';
-import { code-trackerAdapter } from './code-tracker';
 import { journalAdapter } from './journal';
-import { external-trackerAdapter } from './external-tracker';
 import { lapseAdapter } from './lapse';
 import {
 	redactReportForPass,
@@ -12,14 +11,21 @@ import {
 } from './types';
 
 export const BUILTIN_TRACKER_ADAPTERS: Record<string, TimeTrackerAdapter> = {
-	code-tracker: code-trackerAdapter,
-	external-tracker: external-trackerAdapter,
 	journal: journalAdapter,
 	lapses: lapseAdapter
 };
 
-export function getTrackerAdapter(id: string): TimeTrackerAdapter | null {
-	return BUILTIN_TRACKER_ADAPTERS[id] ?? null;
+export async function getAllTrackerAdapters(): Promise<Record<string, TimeTrackerAdapter>> {
+	const external = await getExternalTrackerAdapters();
+	return {
+		...BUILTIN_TRACKER_ADAPTERS,
+		...external
+	};
+}
+
+export async function getTrackerAdapter(id: string): Promise<TimeTrackerAdapter | null> {
+	const all = await getAllTrackerAdapters();
+	return all[id] ?? null;
 }
 
 /**
@@ -32,21 +38,32 @@ export async function loadShipTrackerReports(
 	config: YswsConfig = resolveYswsConfig(),
 	includeIds?: string[]
 ): Promise<TrackerEvidenceReport[]> {
+	const allAdapters = await getAllTrackerAdapters();
 	const enabledTrackers = getEnabledTimeTrackers(config);
 	const trackerMap = new Map(enabledTrackers.map((t) => [t.id, t]));
-	const enabled = enabledTrackers
+	const enabledIds = enabledTrackers
 		.map((t) => t.id)
-		.filter((id) => Boolean(BUILTIN_TRACKER_ADAPTERS[id]));
+		.filter((id) => Boolean(allAdapters[id]));
+	const hiddenIds = new Set(
+		config.timeTrackers.filter((t) => t.visible === false).map((t) => t.id)
+	);
+
+	// External tracker modules loaded via URTK_MODULES are enabled by default
+	// unless explicitly hidden in /config.
+	for (const id of Object.keys(allAdapters)) {
+		if (!enabledIds.includes(id) && !hiddenIds.has(id)) {
+			enabledIds.push(id);
+		}
+	}
+
 	const targetIds = includeIds?.length
-		? includeIds.filter((id) => enabled.includes(id) && Boolean(BUILTIN_TRACKER_ADAPTERS[id]))
-		: enabled.length > 0
-			? enabled
-			: ['code-tracker'];
+		? includeIds.filter((id) => enabledIds.includes(id) && Boolean(allAdapters[id]))
+		: enabledIds;
 
 	const settled = await Promise.all(
 		targetIds.map((id) => {
 			const meta = trackerMap.get(id);
-			return BUILTIN_TRACKER_ADAPTERS[id].fetchReport({
+			return allAdapters[id].fetchReport({
 				...input,
 				baseUrl: meta?.baseUrl || input.baseUrl
 			});

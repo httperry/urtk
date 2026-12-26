@@ -137,7 +137,7 @@
 		customTabContent?: Snippet<[string, ShipSnapshot]>;
 		/** Optional snippet to render custom sidebar tab bodies when `component` is not set. */
 		customSideContent?: Snippet<[string, ShipSnapshot]>;
-		/** Optional modular color overrides per time-tracker ID (e.g. `{ external-tracker: '#3b82f6' }`). */
+		/** Optional modular color overrides per time-tracker ID (e.g. `{ journal: '#f59e0b' }`). */
 		trackerColors?: Record<string, string>;
 		/** Optional list of enabled time-tracker IDs to show in Time Allocation. */
 		enabledTrackers?: string[];
@@ -1414,7 +1414,7 @@
 			flags = fl;
 			selectedFile = firstFile(loaded.files);
 
-			// Enrich with modular server-side past projects provider (e.g. past-projects / ships.hackclub.com)
+			// Enrich with modular server-side past projects provider loaded via URTK_MODULES
 			const gh = loaded.maker?.githubUsername || loaded.repoUrl?.match(/github\.com\/([^/]+)/i)?.[1] || '';
 			const qs = new URLSearchParams();
 			if (gh) qs.set('github', gh);
@@ -3214,7 +3214,7 @@
 															{/if}
 															{#if ship.maker?.trackerUserId}
 																<div class="mf-row">
-																	<span class="mf-k">code-tracker</span>
+																	<span class="mf-k">Tracker ID</span>
 																	<code class="mf-v">{ship.maker.trackerUserId}</code>
 																</div>
 															{/if}

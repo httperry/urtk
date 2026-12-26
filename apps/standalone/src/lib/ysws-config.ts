@@ -239,10 +239,7 @@ export interface YswsSearchConfig {
 
 export type YswsTimeTrackerId =
 	| 'journal'
-	| 'code-tracker'
-	| 'external-tracker'
 	| 'lapses'
-	| 'wakatime'
 	| 'other'
 	| (string & {});
 
@@ -315,9 +312,9 @@ export interface YswsConfig {
 		showDateGroups: boolean;
 	};
 	search: YswsSearchConfig;
-	/** Pluggable time trackers (code-tracker, Lapse, external-tracker, or custom modules). */
+	/** Pluggable time trackers (built-in or startup-loaded via `URTK_MODULES`). */
 	timeTrackers: YswsTimeTrackerConfig[];
-	/** Built-in non-tracker modules explicitly disabled (e.g. `'past-projects'`). */
+	/** Modules explicitly disabled in /config. */
 	disabledModules?: string[];
 	/** Custom sandboxed iframe tab or external link modules registered by the YSWS. */
 	customModules?: YswsCustomModule[];
@@ -559,7 +556,7 @@ export const DEFAULT_YSWS_CONFIG: YswsConfig = {
 				label: 'Documentation',
 				description: 'Architecture, queue rules, modularity, APIs, and tracker guides',
 				href: '/docs',
-				keywords: ['docs', 'documentation', 'guide', 'api', 'reference', 'ysws', 'config', 'queue', 'external-tracker'],
+				keywords: ['docs', 'documentation', 'guide', 'api', 'reference', 'ysws', 'config', 'queue', 'modules'],
 				visible: true,
 				order: 80
 			},
@@ -584,29 +581,12 @@ export const DEFAULT_YSWS_CONFIG: YswsConfig = {
 			order: 10
 		},
 		{
-			id: 'code-tracker',
-			label: 'code-tracker',
-			color: '#ec4899',
-			capabilities: ['coding_time', 'heartbeats', 'languages', 'editors', 'projects'],
-			visible: true,
-			order: 20
-		},
-		{
 			id: 'lapses',
 			label: 'Lapse',
 			color: '#10b981',
 			capabilities: ['timelapse', 'sessions'],
 			visible: true,
-			order: 30
-		},
-		{
-			id: 'external-tracker',
-			label: 'external-tracker',
-			color: '#3b82f6',
-			capabilities: ['coding_time', 'ai_time', 'sessions', 'heartbeats', 'languages', 'editors', 'projects'],
-			// Disabled by default until a YSWS installs/enables external-tracker
-			visible: false,
-			order: 40
+			order: 20
 		}
 	],
 	disabledModules: [],
@@ -825,7 +805,7 @@ export function getVisibleSearchPages(config: YswsConfig = DEFAULT_YSWS_CONFIG):
 	return sortByOrder(config.search.pages.filter((p) => p.visible !== false));
 }
 
-/** Return enabled, ordered time-tracker modules (code-tracker, Lapse, external-tracker, etc.). */
+/** Return enabled, ordered time-tracker modules (built-in and startup-loaded). */
 export function getEnabledTimeTrackers(config: YswsConfig = DEFAULT_YSWS_CONFIG): YswsTimeTrackerConfig[] {
 	return sortByOrder(config.timeTrackers.filter((t) => t.visible !== false));
 }

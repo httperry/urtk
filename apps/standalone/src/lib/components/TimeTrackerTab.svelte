@@ -401,9 +401,9 @@
 							<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
 							<h3>Focus vs. agent breakdown</h3>
 						</div>
-						{#if activeReport.code-trackerCrossCheck}
+						{#if activeReport.crossCheck}
 							<span class="tt-check-pill num">
-								code-tracker: {formatDuration(activeReport.code-trackerCrossCheck.seconds)} · {activeReport.code-trackerCrossCheck.status}
+								{activeReport.crossCheck.label || 'Cross-check'}: {formatDuration(activeReport.crossCheck.seconds)} · {activeReport.crossCheck.status}
 							</span>
 						{/if}
 					</div>
@@ -471,7 +471,7 @@
 						</div>
 						{#if safeInspectUrl}
 							<a class="tt-inspect-btn" href={safeInspectUrl} target="_blank" rel="noreferrer noopener">
-								<span>Open in external-tracker Inspect</span>
+								<span>Open in {activeReport.label} Inspect</span>
 								<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7"/><path d="M7 7h10v10"/></svg>
 							</a>
 						{/if}
@@ -711,7 +711,7 @@
 		background: var(--color-surface-2);
 		border: 1px solid var(--color-border);
 	}
-	/* Tracker-only (blue for external-tracker, pink for code-tracker) */
+	/* Tracker-only (uses --tt-accent from tracker config) */
 	.src-tracker.lvl-1 { background: color-mix(in srgb, var(--tt-accent) 30%, var(--color-surface)); }
 	.src-tracker.lvl-2 { background: color-mix(in srgb, var(--tt-accent) 52%, var(--color-surface)); }
 	.src-tracker.lvl-3 { background: color-mix(in srgb, var(--tt-accent) 78%, var(--color-surface)); }

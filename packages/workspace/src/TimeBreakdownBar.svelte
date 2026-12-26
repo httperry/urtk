@@ -18,10 +18,7 @@
 
 	const DEFAULT_SEG_COLORS: Record<string, string> = {
 		journal: '#f59e0b',
-		code-tracker: '#ec4899',
-		external-tracker: '#3b82f6',
 		lapses: '#10b981',
-		wakatime: '#8b5cf6',
 		other: '#94a3b8'
 	};
 
