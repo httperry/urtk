@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { onDestroy, untrack } from 'svelte';
 	import type { BomItem } from '@urtk/types';
 	import {
 		ArrowSquareOut,
@@ -39,9 +40,26 @@
 	let parsed = $derived(rawCsv !== undefined ? parseBomCsv(rawCsv, manualOverrides) : null);
 	let displayItems = $derived<ParsedBomItem[]>(parsed ? parsed.items : items);
 
+	function safeHttpUrl(raw?: string): string | null {
+		if (!raw) return null;
+		try {
+			const u = new URL(raw.trim());
+			return u.protocol === 'http:' || u.protocol === 'https:' ? u.href : null;
+		} catch {
+			return null;
+		}
+	}
+
+	let lastAutoMappedCsv: string | undefined = undefined;
 	$effect(() => {
-		if (parsed && (parsed.confidence === 'low' || parsed.broken)) {
-			mapperOpen = true;
+		const currentCsv = rawCsv;
+		if (currentCsv === lastAutoMappedCsv) return;
+		lastAutoMappedCsv = currentCsv;
+		if (currentCsv !== undefined) {
+			const autoParsed = parseBomCsv(currentCsv);
+			if (autoParsed.confidence === 'low' || autoParsed.broken) {
+				mapperOpen = true;
+			}
 		}
 	});
 
@@ -100,22 +118,36 @@
 	}
 
 	$effect(() => {
-		const urls = displayItems
-			.map((i) => resolveLink(i))
-			.filter((l): l is { url: string; isSearch: boolean } => Boolean(l && !l.isSearch))
-			.map((l) => l.url);
-		for (const u of new Set(urls)) {
-			if (reachability[u]) continue;
+		const urls = [
+			...new Set(
+				displayItems
+					.map((i) => resolveLink(i))
+					.filter((l): l is { url: string; isSearch: boolean } => Boolean(l && !l.isSearch))
+					.map((l) => l.url)
+			)
+		];
+		const controller = new AbortController();
+		const toFetch = untrack(() => urls.filter((u) => !reachability[u]));
+		for (const u of toFetch) {
 			reachability[u] = 'checking';
-			fetch(`/api/bom-check?url=${encodeURIComponent(u)}`)
+			fetch(`/api/bom-check?url=${encodeURIComponent(u)}`, { signal: controller.signal })
 				.then((r) => (r.ok ? r.json() : { reachable: false }))
 				.then((d: { reachable?: boolean }) => {
-					reachability[u] = d.reachable ? 'ok' : 'bad';
+					if (!controller.signal.aborted) {
+						reachability[u] = d.reachable ? 'ok' : 'bad';
+					}
 				})
 				.catch(() => {
-					reachability[u] = 'bad';
+					if (!controller.signal.aborted) {
+						reachability[u] = 'bad';
+					}
 				});
 		}
+		return () => controller.abort();
+	});
+
+	onDestroy(() => {
+		clearRefreshState();
 	});
 
 	async function copyRef(key: string, text: string) {
@@ -191,7 +223,17 @@
 
 	let hasAnyLink = $derived(displayItems.some((i) => resolveLink(i) !== null));
 	let hasManualOverrides = $derived(Object.keys(manualOverrides).length > 0);
+	let safeSourceUrl = $derived(safeHttpUrl(sourceUrl));
+
+	function handleWindowKey(e: KeyboardEvent) {
+		if (e.key === 'Escape' && previewItem) {
+			e.preventDefault();
+			closePreview();
+		}
+	}
 </script>
+
+<svelte:window onkeydown={handleWindowKey} />
 
 <div class="tray">
 	<header class="tray-head">
@@ -246,8 +288,8 @@
 					<strong>BOM.csv looks malformed.</strong>
 				{/if}
 				<span>{parsed.warnings.join(' · ')}</span>
-				{#if sourceUrl}
-					<a href={sourceUrl} target="_blank" rel="noreferrer noopener">Open source ↗</a>
+				{#if safeSourceUrl}
+					<a href={safeSourceUrl} target="_blank" rel="noreferrer noopener">Open source ↗</a>
 				{/if}
 			</div>
 		</div>

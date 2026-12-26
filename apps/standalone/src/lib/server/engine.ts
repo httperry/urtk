@@ -1,7 +1,12 @@
 import { env } from '$env/dynamic/private';
 import type { DiffFile, PreCheckResult, RepoNode } from './engine-types';
 
-const ENGINE_URL = (env.URTK_ENGINE_URL ?? 'http://127.0.0.1:8787').replace(/\/+$/, '');
+function getEngineUrl(): string {
+	return (process.env.URTK_ENGINE_URL || env.URTK_ENGINE_URL || 'http://127.0.0.1:8787').replace(
+		/\/+$/,
+		''
+	);
+}
 
 export interface EngineInspectResult {
 	repoUrl: string;
@@ -28,7 +33,7 @@ async function postJson<T>(path: string, body: unknown, timeoutMs = 45_000): Pro
 	const controller = new AbortController();
 	const timer = setTimeout(() => controller.abort(), timeoutMs);
 	try {
-		const res = await fetch(`${ENGINE_URL}${path}`, {
+		const res = await fetch(`${getEngineUrl()}${path}`, {
 			method: 'POST',
 			headers: { 'content-type': 'application/json' },
 			body: JSON.stringify(body),
@@ -46,7 +51,7 @@ async function postJson<T>(path: string, body: unknown, timeoutMs = 45_000): Pro
 
 export async function engineHealth(): Promise<{ ok: boolean; service?: string; version?: string }> {
 	try {
-		const res = await fetch(`${ENGINE_URL}/health`, { signal: AbortSignal.timeout(2_000) });
+		const res = await fetch(`${getEngineUrl()}/health`, { signal: AbortSignal.timeout(2_000) });
 		if (!res.ok) return { ok: false };
 		return (await res.json()) as { ok: boolean; service?: string; version?: string };
 	} catch {
@@ -85,9 +90,10 @@ export function enginePrechecks(input: {
 }
 
 export function engineProxy(path: string, body: unknown): Promise<Response> {
-	return fetch(`${ENGINE_URL}/${path.replace(/^\/+/, '')}`, {
+	return fetch(`${getEngineUrl()}/${path.replace(/^\/+/, '')}`, {
 		method: 'POST',
 		headers: { 'content-type': 'application/json' },
-		body: JSON.stringify(body)
+		body: JSON.stringify(body),
+		signal: AbortSignal.timeout(45_000)
 	});
 }

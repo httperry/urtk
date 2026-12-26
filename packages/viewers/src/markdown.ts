@@ -67,10 +67,15 @@ function setBoundedCache<V>(cache: Map<string, V>, key: string, value: V, max: n
 	}
 }
 
-function sanitizeMarkdownHtml(html: string, allowHtml: boolean): string {
-	if (typeof window !== 'undefined' && DOMPurify.isSupported) {
+function canSanitizeHtml(): boolean {
+	return typeof window !== 'undefined' && DOMPurify.isSupported;
+}
+
+function sanitizeMarkdownHtml(html: string): string {
+	if (canSanitizeHtml()) {
 		return DOMPurify.sanitize(html, {
 			USE_PROFILES: { html: true },
+			SANITIZE_NAMED_PROPS: true,
 			FORBID_TAGS: [
 				'style',
 				'iframe',
@@ -89,7 +94,7 @@ function sanitizeMarkdownHtml(html: string, allowHtml: boolean): string {
 			]
 		});
 	}
-	return allowHtml ? escapeHtml(html) : html;
+	return html;
 }
 
 function clampEmValue(_whole: string, prefix: string, numStr: string): string {
@@ -169,7 +174,9 @@ const rendererOverrides: RendererObject = {
 	},
 
 	html({ text }: Tokens.HTML | Tokens.Tag): string {
-		return activeCtx.allowHtml ? text : escapeHtml(text);
+		// On SSR (no DOMPurify), always escape raw HTML so server output never leaks
+		// unsanitized markup or double-escapes markdown-generated tags.
+		return activeCtx.allowHtml && canSanitizeHtml() ? text : escapeHtml(text);
 	},
 
 	link(token: Tokens.Link): string | false {
@@ -487,17 +494,19 @@ export function extractSlackEmojiNames(source: string): string[] {
 
 export function renderMarkdown(source: string, opts: RenderMarkdownOptions = {}): string {
 	if (!source) return '';
+	// Strip literal sentinel codepoints before substitution to prevent expansion DoS.
+	const cleanSource = source.replace(/[\uE000\uE001]/g, '');
 	const emojis = opts.emojis ?? {};
 	const allowHtml = Boolean(opts.allowHtml);
 	const breaks = Boolean(opts.breaks);
 
-	const scan = getScan(source);
+	const scan = getScan(cleanSource);
 	const usedNames = scan.emojiNames;
 	const emojiSig =
 		usedNames.length === 0
 			? ''
 			: usedNames.map((n) => `${n}=${Object.hasOwn(emojis, n) ? (emojis[n] ?? '') : ''}`).join('&');
-	const cacheKey = `${allowHtml ? 1 : 0}:${breaks ? 1 : 0}:${emojiSig}\0${source}`;
+	const cacheKey = `${allowHtml ? 1 : 0}:${breaks ? 1 : 0}:${emojiSig}\0${cleanSource}`;
 
 	const cached = renderCache.get(cacheKey);
 	if (cached !== undefined) return cached;
@@ -515,7 +524,7 @@ export function renderMarkdown(source: string, opts: RenderMarkdownOptions = {})
 		activeCtx = prevCtx;
 	}
 
-	html = sanitizeMarkdownHtml(html, allowHtml);
+	html = sanitizeMarkdownHtml(html);
 
 	if (codeBlocks.length > 0) {
 		html = html.replace(/\uE000C(\d+)\uE001/g, (_whole, idxStr: string) => {

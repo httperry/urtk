@@ -1,4 +1,6 @@
 <script lang="ts">
+	import { onDestroy, type Component, type Snippet } from 'svelte';
+	import { buildSpacesCommand } from '@urtk/sandbox';
 	import type {
 		DeflationReasonTag,
 		DecisionOutcome,
@@ -41,6 +43,7 @@
 	import FileText from 'phosphor-svelte/lib/FileText';
 	import GitCommit from 'phosphor-svelte/lib/GitCommit';
 	import ListChecks from 'phosphor-svelte/lib/ListChecks';
+	import LockSimple from 'phosphor-svelte/lib/LockSimple';
 	import MinusCircle from 'phosphor-svelte/lib/MinusCircle';
 	import Moon from 'phosphor-svelte/lib/Moon';
 	import PlayCircle from 'phosphor-svelte/lib/PlayCircle';
@@ -58,6 +61,30 @@
 	import PinBoard, { type PinTag, type ReviewPin } from './PinBoard.svelte';
 	import TimeBreakdownBar from './TimeBreakdownBar.svelte';
 
+	interface ReviewBottomTabConfig {
+		id: string;
+		label: string;
+		visible?: boolean;
+		order?: number;
+		hardwareOnly?: boolean;
+		softwareOnly?: boolean;
+		isCustom?: boolean;
+		component?: Component<Record<string, unknown>>;
+	}
+
+	interface ReviewSidebarTabConfig {
+		id: string;
+		label: string;
+		headerTitle?: string;
+		shortcut?: string;
+		title?: string;
+		group?: 'top' | 'bottom';
+		visible?: boolean;
+		order?: number;
+		isCustom?: boolean;
+		component?: Component<Record<string, unknown>>;
+	}
+
 	let {
 		adapter,
 		initialShipId,
@@ -67,7 +94,31 @@
 		reviewerAvatarUrl,
 		settingsHref = '/settings',
 		goal = null,
-		slackEmojis = {}
+		slackEmojis = {},
+		sidebarTabs,
+		bottomTabs,
+		customTabContent,
+		customSideContent,
+		trackerColors,
+		enabledTrackers,
+		shortcuts,
+		defaultReviewTab,
+		defaultSidebarTab,
+		pinboardEnter = 'save',
+		compactTimeBar = true,
+		skipSecondPassQueue = false,
+		readonly = false,
+		completedMode = false,
+		secondPassMode = false,
+		selfReviewBlocked = false,
+		selfReviewMessage = 'You cannot review your own project',
+		readonlyStatus = null,
+		backHref = '/queue',
+		backLabel = 'Queue',
+		readonlyHeaderAction,
+		onDecisionSaved,
+		onSkipShip,
+		onReturnToFirstPass
 	}: {
 		adapter: ReviewAdapter;
 		initialShipId?: string;
@@ -78,20 +129,152 @@
 		settingsHref?: string;
 		goal?: { label: string; current: number; target: number; unit?: string } | null;
 		slackEmojis?: SlackEmojiMap;
+		/** Optional modular configuration for right-edge sidebar tabs (defaults to standard 5 tabs). */
+		sidebarTabs?: ReviewSidebarTabConfig[];
+		/** Optional modular configuration for main/bottom evidence tabs (defaults to standard tabs). */
+		bottomTabs?: ReviewBottomTabConfig[];
+		/** Optional snippet to render custom main/bottom tab bodies when `component` is not set. */
+		customTabContent?: Snippet<[string, ShipSnapshot]>;
+		/** Optional snippet to render custom sidebar tab bodies when `component` is not set. */
+		customSideContent?: Snippet<[string, ShipSnapshot]>;
+		/** Optional modular color overrides per time-tracker ID (e.g. `{ external-tracker: '#3b82f6' }`). */
+		trackerColors?: Record<string, string>;
+		/** Optional list of enabled time-tracker IDs to show in Time Allocation. */
+		enabledTrackers?: string[];
+		/** Optional customizable keyboard shortcuts map (from user preferences). */
+		shortcuts?: Record<string, string>;
+		/** Initial main/bottom evidence tab ID when opening a ship. */
+		defaultReviewTab?: string;
+		/** Initial right-edge sidebar tab ID when opening the workspace. */
+		defaultSidebarTab?: string;
+		/** Whether Enter saves a pin note or inserts a newline. */
+		pinboardEnter?: 'save' | 'newline';
+		/** Whether Time Allocation auto-compacts while editing the decision panel. */
+		compactTimeBar?: boolean;
+		/** Elevated reviewer preference: skip queueing for second pass when completing first-pass review. */
+		skipSecondPassQueue?: boolean;
+		/** Render the workspace in strict read-only mode (no decisions, edits, pinboard, or locks). */
+		readonly?: boolean;
+		/** Keep completed-review chrome (status badge, header action, no pager/pinboard) even when editing. */
+		completedMode?: boolean;
+		/** Render in 2nd-pass QA review mode: full workspace + pinboard, 1st-pass prefilled, Return to 1st pass action. */
+		secondPassMode?: boolean;
+		/** Block self-review actions (shows blocking skip modal on review page and disables controls). */
+		selfReviewBlocked?: boolean;
+		/** Optional message displayed when self-review is blocked. */
+		selfReviewMessage?: string;
+		/** Optional status badge label displayed in read-only / completed mode (e.g. Approved, Returned, Rejected). */
+		readonlyStatus?: string | null;
+		/** Topbar back link destination (defaults to '/queue'). */
+		backHref?: string;
+		/** Topbar back link label (defaults to 'Queue'). */
+		backLabel?: string;
+		/** Optional extra action snippet rendered in the topbar right controls (e.g. Reopen / Edit / Cancel). */
+		readonlyHeaderAction?: Snippet<[ShipSnapshot]>;
+		/** Optional callback fired after a decision is saved successfully. */
+		onDecisionSaved?: (decision: { outcome: DecisionOutcome; makerFeedback: string; approvedHours?: number }) => void;
+		/** Optional callback invoked when the reviewer skips a self-review-blocked ship. */
+		onSkipShip?: (nextShipId: string | null) => void;
+		/** Optional callback invoked when a 2nd-pass reviewer returns a ship to the 1st-pass queue. */
+		onReturnToFirstPass?: (shipId: string) => Promise<void> | void;
 	} = $props();
+
+	let isLockedView = $derived(readonly || selfReviewBlocked);
 
 	let resolveSlackEmojis = $derived(
 		adapter.loadSlackEmojis ? (names: string[]) => adapter.loadSlackEmojis!(names) : undefined
 	);
 
+	function safeHref(raw: string | null | undefined): string | null {
+		if (!raw || typeof raw !== 'string') return null;
+		const trimmed = raw.trim();
+		if (!trimmed) return null;
+		if (trimmed.startsWith('/') && !trimmed.startsWith('//') && !trimmed.startsWith('/\\')) {
+			return trimmed;
+		}
+		try {
+			const u = new URL(trimmed);
+			if (u.protocol === 'http:' || u.protocol === 'https:' || u.protocol === 'mailto:') {
+				return u.href;
+			}
+		} catch {}
+		return null;
+	}
+
+	const SAFE_GH_SLUG_RE = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/;
+	const SAFE_GH_USER_RE = /^[a-zA-Z0-9-]+$/;
+	const SAFE_SHA_RE = /^[a-fA-F0-9]{7,40}$/;
+
+	function safeGithubRepoSlug(repoUrl?: string | null): string | null {
+		if (!repoUrl) return null;
+		const m = repoUrl.match(/github\.com\/([^/]+)\/([^/#?]+?)(?:\.git)?(?:[/?#]|$)/i);
+		if (!m) return null;
+		const owner = m[1];
+		const repo = m[2];
+		if (
+			!owner ||
+			!repo ||
+			owner === '.' ||
+			owner === '..' ||
+			repo === '.' ||
+			repo === '..'
+		) {
+			return null;
+		}
+		const slug = `${owner}/${repo}`;
+		return SAFE_GH_SLUG_RE.test(slug) ? slug : null;
+	}
+
+	function safeGithubUsername(raw?: string | null): string | null {
+		if (!raw) return null;
+		const trimmed = raw.trim();
+		return SAFE_GH_USER_RE.test(trimmed) ? trimmed : null;
+	}
+
+	function safeGitSha(raw?: string | null): string | null {
+		if (!raw) return null;
+		const trimmed = raw.trim();
+		return SAFE_SHA_RE.test(trimmed) ? trimmed : null;
+	}
+
+	function pastProjectStatusTone(status?: string): 'ok' | 'warn' | 'danger' | 'info' {
+		const s = (status ?? '').toLowerCase();
+		if (/approve|accept|pass|complete|shipped/.test(s)) return 'ok';
+		if (/reject|deny|denied|fraud|ban|fail/.test(s)) return 'danger';
+		if (/return|change|revise|cut|warn|hold|flag/.test(s)) return 'warn';
+		return 'info';
+	}
+
 	let goalPct = $derived(
 		goal && goal.target > 0 ? Math.max(0, Math.min(100, (goal.current / goal.target) * 100)) : 0
 	);
 
-	type MainTabId = 'overview' | 'diff' | 'code' | 'hardware' | 'bom' | 'history';
-	type SideTabId = 'decision' | 'checklist' | 'checks' | 'pinboard' | 'reviews';
+	type MainTabId = string;
+	type SideTabId = string;
 
-	const SIDE_ORDER: SideTabId[] = ['decision', 'pinboard', 'checks', 'checklist', 'reviews'];
+	const DEFAULT_SIDEBAR_TABS: ReviewSidebarTabConfig[] = [
+		{ id: 'decision', label: 'Decision', headerTitle: 'Decision', shortcut: 'd', title: 'Decision (D) — drag to open/close', group: 'top', order: 10 },
+		{ id: 'pinboard', label: 'Pinboard', headerTitle: 'Pinboard', shortcut: 'p', title: 'Pinboard (P) — drag left past sidebar limit to detach', group: 'top', order: 20 },
+		{ id: 'checks', label: 'Checks', headerTitle: 'Checks & Flags', shortcut: 'f', title: 'Checks & Flags (F) — drag to open/close', group: 'top', order: 30 },
+		{ id: 'checklist', label: 'Checklist', headerTitle: 'Checklist', shortcut: 'c', title: 'Checklist (C) — drag to open/close', group: 'bottom', order: 40 },
+		{ id: 'reviews', label: 'Reviews', headerTitle: 'Past Reviews', shortcut: 'h', title: 'Past Reviews (H) — drag to open/close', group: 'bottom', order: 50 }
+	];
+
+	let visibleSidebarTabs = $derived.by(() => {
+		const src = sidebarTabs !== undefined ? sidebarTabs : DEFAULT_SIDEBAR_TABS;
+		return src
+			.filter((t) => t.visible !== false && !((isLockedView || completedMode) && t.id === 'pinboard'))
+			.map((t, idx) => ({ t, idx }))
+			.sort((a, b) => (a.t.order ?? 1000 + a.idx) - (b.t.order ?? 1000 + b.idx))
+			.map(({ t }) => t);
+	});
+	let topSidebarTabs = $derived(visibleSidebarTabs.filter((t) => (t.group ?? 'top') === 'top'));
+	let bottomSidebarTabs = $derived(visibleSidebarTabs.filter((t) => t.group === 'bottom'));
+	let SIDE_ORDER = $derived<SideTabId[]>(visibleSidebarTabs.map((t) => t.id));
+	let activeSideTabMeta = $derived(
+		visibleSidebarTabs.find((t) => t.id === (sideTab ?? lastSideTab)) ?? null
+	);
+
 	let theme = $state<'light' | 'dark'>('light');
 	let sideTab = $state<SideTabId | null>('decision');
 	let lastSideTab = $state<SideTabId>('decision');
@@ -228,6 +411,18 @@
 	let rejectTrackEl = $state<HTMLElement | null>(null);
 	let rejectProgress = $state(0);
 	let rejectDragging = $state(false);
+	let rejectTimer: ReturnType<typeof setTimeout> | null = null;
+	let activeRejectCleanup: (() => void) | null = null;
+	let activeTabDragCleanup: (() => void) | null = null;
+	let activeDrawerDragCleanup: (() => void) | null = null;
+	let activeRedockCleanup: (() => void) | null = null;
+	let tabDragResetTimer: ReturnType<typeof setTimeout> | null = null;
+	let drawerDragResetTimer: ReturnType<typeof setTimeout> | null = null;
+	let shipLoadSeq = 0;
+	let diffLoadSeq = 0;
+	let diffAbort: AbortController | null = null;
+	let bomAbort: AbortController | null = null;
+	let pastProjectsAbort: AbortController | null = null;
 
 	// Inline flag composer
 	let flagOpen = $state(false);
@@ -320,7 +515,9 @@
 		Math.min(rawTotal, Math.max(0, deflateHours ? Number(deflateHours) || 0 : 0))
 	);
 	let approvedNum = $derived(Math.max(0, rawTotal - hoursDeflated));
-	let timeCompact = $derived((decisionFocused || hoursDeflated > 0) && !timeHovered);
+	let timeCompact = $derived(
+		compactTimeBar && (decisionFocused || hoursDeflated > 0) && !timeHovered
+	);
 
 	const RING_C = 2 * Math.PI * 11;
 	let ringOffset = $derived(
@@ -329,23 +526,54 @@
 
 	let liveDiffFiles = $state<import('@urtk/types').DiffFile[] | null>(null);
 
-	let availableTabs = $derived<Array<{ id: MainTabId; label: string; count?: number }>>(
-		ship?.kind === 'hardware'
-			? [
-					{ id: 'overview', label: 'Overview' },
-					{ id: 'hardware', label: 'Hardware' },
-					{ id: 'bom', label: 'BOM', count: ship.bom.length },
-					{ id: 'diff', label: 'Diff', count: liveDiffFiles?.length ?? ship.diffSinceLastShip.length },
-					{ id: 'code', label: 'Code' },
-					{ id: 'history', label: 'Past Projects', count: pastProjects.length }
-				]
-			: [
-					{ id: 'overview', label: 'Overview' },
-					{ id: 'diff', label: 'Diff', count: liveDiffFiles?.length ?? ship?.diffSinceLastShip.length ?? 0 },
-					{ id: 'code', label: 'Code' },
-					{ id: 'history', label: 'Past Projects', count: pastProjects.length }
-				]
+	const DEFAULT_BOTTOM_TABS: ReviewBottomTabConfig[] = [
+		{ id: 'overview', label: 'Overview', order: 10 },
+		{ id: 'hardware', label: 'Hardware', hardwareOnly: true, order: 20 },
+		{ id: 'bom', label: 'BOM', hardwareOnly: true, order: 30 },
+		{ id: 'diff', label: 'Diff', order: 40 },
+		{ id: 'code', label: 'Code', order: 50 },
+		{ id: 'history', label: 'Past Projects', order: 60 }
+	];
+
+	let availableTabs = $derived.by(() => {
+		const isHardware = ship?.kind === 'hardware';
+		const src = bottomTabs !== undefined ? bottomTabs : DEFAULT_BOTTOM_TABS;
+		const ordered = src
+			.filter((t) => {
+				if (t.visible === false) return false;
+				if (!isHardware && t.hardwareOnly) return false;
+				if (isHardware && t.softwareOnly) return false;
+				return true;
+			})
+			.map((t, idx) => ({ t, idx }))
+			.sort((a, b) => (a.t.order ?? 1000 + a.idx) - (b.t.order ?? 1000 + b.idx))
+			.map(({ t }) => t);
+
+		return ordered.map((t) => {
+			let count: number | undefined;
+			if (t.id === 'bom' && isHardware && ship) count = ship.bom.length;
+			else if (t.id === 'diff') count = liveDiffFiles?.length ?? ship?.diffSinceLastShip.length ?? 0;
+			else if (t.id === 'history') count = pastProjects.length;
+			return { ...t, count };
+		});
+	});
+
+	let activeTabMeta = $derived(
+		availableTabs.find((t) => t.id === activeTab) ?? null
 	);
+
+	$effect(() => {
+		if (availableTabs.length > 0 && !availableTabs.some((t) => t.id === activeTab)) {
+			activeTab = availableTabs[0].id;
+		}
+	});
+
+	$effect(() => {
+		if (sideTab !== null && visibleSidebarTabs.length > 0 && !visibleSidebarTabs.some((t) => t.id === sideTab)) {
+			sideTab = visibleSidebarTabs[0].id;
+			lastSideTab = sideTab;
+		}
+	});
 
 	let tabDragging = $state(false);
 	let tabPosLeft = $state(0);
@@ -387,12 +615,22 @@
 	}
 
 	$effect(() => {
+		const el = tabEl;
 		void activeTab;
 		void activeId;
 		void sideTab;
-		if (!tabDragging) {
-			requestAnimationFrame(() => measureTabs(tabInd.ready));
-		}
+		void loading;
+		void availableTabs.length;
+		if (!el || tabDragging) return;
+		const rafId = requestAnimationFrame(() => measureTabs(tabInd.ready));
+		const ro = new ResizeObserver(() => {
+			if (!tabDragging) measureTabs(false);
+		});
+		ro.observe(el);
+		return () => {
+			cancelAnimationFrame(rafId);
+			ro.disconnect();
+		};
 	});
 
 	function stopTabRaf() {
@@ -401,6 +639,37 @@
 			tabRafId = null;
 		}
 	}
+
+	function clearRejectTimer() {
+		if (rejectTimer !== null) {
+			clearTimeout(rejectTimer);
+			rejectTimer = null;
+		}
+	}
+
+	onDestroy(() => {
+		stopTabRaf();
+		if (floatingRaf) {
+			cancelAnimationFrame(floatingRaf);
+			floatingRaf = 0;
+		}
+		clearRejectTimer();
+		if (tabDragResetTimer !== null) {
+			clearTimeout(tabDragResetTimer);
+			tabDragResetTimer = null;
+		}
+		if (drawerDragResetTimer !== null) {
+			clearTimeout(drawerDragResetTimer);
+			drawerDragResetTimer = null;
+		}
+		activeTabDragCleanup?.();
+		activeDrawerDragCleanup?.();
+		activeRedockCleanup?.();
+		activeRejectCleanup?.();
+		diffAbort?.abort();
+		bomAbort?.abort();
+		pastProjectsAbort?.abort();
+	});
 
 	function startTabSpring() {
 		if (tabRafId !== null) return;
@@ -568,10 +837,15 @@
 			tabTargetLeft = Math.max(minLeft, Math.min(maxRight - desiredW, rawLeft));
 		};
 
-		const onUp = () => {
+		const cleanupTabDrag = () => {
 			window.removeEventListener('pointermove', onMove);
 			window.removeEventListener('pointerup', onUp);
 			window.removeEventListener('pointercancel', onUp);
+			if (activeTabDragCleanup === cleanupTabDrag) activeTabDragCleanup = null;
+		};
+
+		const onUp = () => {
+			cleanupTabDrag();
 			if (!tabDragging) {
 				tabHoverId = null;
 				return;
@@ -609,11 +883,15 @@
 				tabInd = { left: tabTargetLeft, width: tabTargetWidth, ready: true };
 			}
 			startTabSpring();
-			setTimeout(() => {
+			if (tabDragResetTimer !== null) clearTimeout(tabDragResetTimer);
+			tabDragResetTimer = setTimeout(() => {
+				tabDragResetTimer = null;
 				tabDragMoved = false;
 			}, 40);
 		};
 
+		activeTabDragCleanup?.();
+		activeTabDragCleanup = cleanupTabDrag;
 		window.addEventListener('pointermove', onMove);
 		window.addEventListener('pointerup', onUp);
 		window.addEventListener('pointercancel', onUp);
@@ -882,10 +1160,14 @@
 				dragOffsetX = raw;
 			}
 		};
-		const up = (ev: PointerEvent) => {
+		const cleanupDrawerDrag = () => {
 			window.removeEventListener('pointermove', move);
 			window.removeEventListener('pointerup', up);
 			window.removeEventListener('pointercancel', up);
+			if (activeDrawerDragCleanup === cleanupDrawerDrag) activeDrawerDragCleanup = null;
+		};
+		const up = (ev: PointerEvent) => {
+			cleanupDrawerDrag();
 			const dx = dragStartX - ev.clientX;
 			const dt = Math.max(1, performance.now() - dragStartTime);
 			const velocity = dx / dt; // px/ms (+ = flicked left to open, - = flicked right to close)
@@ -901,7 +1183,9 @@
 				sideTab = 'decision';
 				lastSideTab = 'decision';
 				notify('Pinboard detached — drag header back to sidebar to dock');
-				setTimeout(() => {
+				if (drawerDragResetTimer !== null) clearTimeout(drawerDragResetTimer);
+				drawerDragResetTimer = setTimeout(() => {
+					drawerDragResetTimer = null;
 					dragMoved = false;
 				}, 0);
 				return;
@@ -915,11 +1199,15 @@
 				} else {
 					sideTab = null;
 				}
-				setTimeout(() => {
+				if (drawerDragResetTimer !== null) clearTimeout(drawerDragResetTimer);
+				drawerDragResetTimer = setTimeout(() => {
+					drawerDragResetTimer = null;
 					dragMoved = false;
 				}, 0);
 			}
 		};
+		activeDrawerDragCleanup?.();
+		activeDrawerDragCleanup = cleanupDrawerDrag;
 		window.addEventListener('pointermove', move);
 		window.addEventListener('pointerup', up);
 		window.addEventListener('pointercancel', up);
@@ -946,10 +1234,14 @@
 			curX = ev.clientX;
 			curY = ev.clientY;
 		};
-		const up = () => {
+		const cleanupRedock = () => {
 			window.removeEventListener('pointermove', move);
 			window.removeEventListener('pointerup', up);
 			window.removeEventListener('pointercancel', up);
+			if (activeRedockCleanup === cleanupRedock) activeRedockCleanup = null;
+		};
+		const up = () => {
+			cleanupRedock();
 			const shouldDock = controller.stop();
 			if (shouldDock) {
 				pinboardDetached = false;
@@ -958,6 +1250,8 @@
 				notify('Pinboard docked to sidebar');
 			}
 		};
+		activeRedockCleanup?.();
+		activeRedockCleanup = cleanupRedock;
 		window.addEventListener('pointermove', move);
 		window.addEventListener('pointerup', up);
 		window.addEventListener('pointercancel', up);
@@ -990,6 +1284,10 @@
 	}
 
 	function handleSelection() {
+		if (isLockedView) {
+			selText = '';
+			return;
+		}
 		const sel = window.getSelection();
 		const text = sel?.toString().trim() ?? '';
 		if (text.length < 4 || !sel || sel.rangeCount === 0) {
@@ -1007,6 +1305,10 @@
 		text: string,
 		rect: { left: number; top: number; width: number; height: number } | null
 	) {
+		if (isLockedView) {
+			selText = '';
+			return;
+		}
 		const trimmed = text.trim();
 		if (trimmed.length < 4 || !rect) {
 			selText = '';
@@ -1019,7 +1321,7 @@
 	}
 
 	function addPinFromSelection() {
-		if (!activeId || !selText) return;
+		if (isLockedView || !activeId || !selText) return;
 		const id = `pin-${Date.now()}`;
 		const pin: ReviewPin = {
 			id,
@@ -1079,88 +1381,146 @@
 	}
 
 	async function openShip(id: string) {
+		const seq = ++shipLoadSeq;
+		diffAbort?.abort();
+		bomAbort?.abort();
+		pastProjectsAbort?.abort();
+		clearRejectTimer();
+
 		loading = true;
 		activeId = id;
 		selText = '';
-		const loaded = await adapter.loadShip(id);
-		const [past, rub, pcs, fl] = await Promise.all([
-			adapter.loadPastProjects(loaded.makerId),
-			adapter.loadRubric({ kind: loaded.kind, tier: loaded.tier, shipType: loaded.shipType }),
-			adapter.loadPreChecks(id),
-			adapter.loadFlags(id)
-		]);
-		ship = loaded;
-		pastProjects = past;
-		rubric = rub;
-		preChecks = pcs;
-		flags = fl;
-		selectedFile = firstFile(loaded.files);
+		pendingOutcome = null;
+		pendingReturnFirstPass = false;
+		coverModalOpen = false;
+		selectedPastReview = null;
+		spacesModalOpen = false;
+		rejectProgress = 0;
 
-		// Enrich with modular server-side past projects provider (e.g. past-projects / ships.hackclub.com)
-		const gh = loaded.maker?.githubUsername || loaded.repoUrl?.match(/github\.com\/([^/]+)/i)?.[1] || '';
-		const qs = new URLSearchParams();
-		if (gh) qs.set('github', gh);
-		if (loaded.maker?.slackId) qs.set('slackId', loaded.maker.slackId);
-		if (loaded.makerName) qs.set('name', loaded.makerName);
-		if (loaded.repoUrl) qs.set('excludeRepo', loaded.repoUrl);
-		if ([...qs.keys()].length > 0) {
-			fetch(`/api/past-projects?${qs.toString()}`)
-				.then((r) => (r.ok ? r.json() : []))
-				.then((remote: PastProject[]) => {
-					if (activeId !== id || !Array.isArray(remote) || remote.length === 0) return;
-					const seen = new Set(remote.map((p) => (p.repoUrl ?? p.id).toLowerCase().replace(/\/+$/, '')));
-					const kept = past.filter((p) => !seen.has((p.repoUrl ?? p.id).toLowerCase().replace(/\/+$/, '')));
-					pastProjects = [...remote, ...kept];
-				})
-				.catch(() => {});
+		try {
+			const loaded = await adapter.loadShip(id);
+			if (seq !== shipLoadSeq) return;
+			const [past, rub, pcs, fl] = await Promise.all([
+				adapter.loadPastProjects(loaded.makerId),
+				adapter.loadRubric({ kind: loaded.kind, tier: loaded.tier, shipType: loaded.shipType }),
+				adapter.loadPreChecks(id),
+				adapter.loadFlags(id)
+			]);
+			if (seq !== shipLoadSeq) return;
+			ship = loaded;
+			pastProjects = past;
+			rubric = rub;
+			preChecks = pcs;
+			flags = fl;
+			selectedFile = firstFile(loaded.files);
+
+			// Enrich with modular server-side past projects provider (e.g. past-projects / ships.hackclub.com)
+			const gh = loaded.maker?.githubUsername || loaded.repoUrl?.match(/github\.com\/([^/]+)/i)?.[1] || '';
+			const qs = new URLSearchParams();
+			if (gh) qs.set('github', gh);
+			if (loaded.maker?.slackId) qs.set('slackId', loaded.maker.slackId);
+			if (loaded.makerName) qs.set('name', loaded.makerName);
+			if (loaded.repoUrl) qs.set('excludeRepo', loaded.repoUrl);
+			if ([...qs.keys()].length > 0) {
+				const ctrl = new AbortController();
+				pastProjectsAbort = ctrl;
+				fetch(`/api/past-projects?${qs.toString()}`, { signal: ctrl.signal })
+					.then((r) => (r.ok ? r.json() : []))
+					.then((remote: PastProject[]) => {
+						if (seq !== shipLoadSeq || activeId !== id || !Array.isArray(remote) || remote.length === 0) return;
+						const seen = new Set(remote.map((p) => (p.repoUrl ?? p.id).toLowerCase().replace(/\/+$/, '')));
+						const kept = past.filter((p) => !seen.has((p.repoUrl ?? p.id).toLowerCase().replace(/\/+$/, '')));
+						pastProjects = [...remote, ...kept];
+					})
+					.catch(() => {});
+			}
+
+			const map: Record<string, boolean> = {};
+			for (const c of loaded.initialChecks ?? []) map[c.rubricId] = c.passed;
+			checks = map;
+
+			const preferredTab = defaultReviewTab?.trim();
+			const validPreferred =
+				preferredTab &&
+				(bottomTabs ?? DEFAULT_BOTTOM_TABS).some(
+					(t) =>
+						t.id === preferredTab &&
+						t.visible !== false &&
+						!(loaded.kind !== 'hardware' && t.hardwareOnly) &&
+						!(loaded.kind === 'hardware' && t.softwareOnly)
+				);
+			activeTab = validPreferred ? preferredTab! : 'overview';
+			overviewSubTab = 'journal';
+			hwSubTab = 'viewer';
+			liveDrcReport = null;
+			liveErcReport = null;
+			hwMounted = false;
+			liveBomCsv = undefined;
+			liveBomUrl = undefined;
+			liveBomShipId = '';
+			liveDiffCommits = [];
+			liveDiffFiles = null;
+			liveDiffFrom = undefined;
+			liveDiffTo = undefined;
+			liveDiffError = null;
+			liveDiffShipId = '';
+			editingDeflatePill = false;
+			journalDeflates = {};
+			editingJournalId = null;
+			lapseModalEntry = null;
+			descExpanded = false;
+			makerFlyoutOpen = false;
+
+			const latestReview =
+				readonly || completedMode || secondPassMode ? loaded.pastReviews?.[0] : undefined;
+			outcome = latestReview?.outcome ?? 'approved';
+			deflateHours =
+				latestReview &&
+				latestReview.loggedHours !== undefined &&
+				latestReview.approvedHours !== undefined &&
+				latestReview.loggedHours > latestReview.approvedHours
+					? String(Math.round((latestReview.loggedHours - latestReview.approvedHours) * 100) / 100)
+					: '';
+			deflationTags = [];
+			deflationNote = latestReview?.deflationJustification ?? '';
+			makerFeedback = latestReview?.noteToMaker ?? '';
+			internalJustification = latestReview?.justification ?? '';
+			technicalFeatures = '';
+			holdForSecondPass =
+				!readonly &&
+				reviewerRole !== 'first_pass' &&
+				!skipSecondPassQueue &&
+				fl.some((f) => f.severity === 'high' && !f.resolvedAt);
+		} catch (err) {
+			if (seq === shipLoadSeq) {
+				notify(err instanceof Error ? `Failed to load ship: ${err.message}` : 'Failed to load ship');
+			}
+		} finally {
+			if (seq === shipLoadSeq) loading = false;
 		}
-
-		const map: Record<string, boolean> = {};
-		for (const c of loaded.initialChecks ?? []) map[c.rubricId] = c.passed;
-		checks = map;
-
-		activeTab = 'overview';
-		overviewSubTab = 'journal';
-		hwSubTab = 'viewer';
-		liveDrcReport = null;
-		liveErcReport = null;
-		hwMounted = false;
-		liveBomCsv = undefined;
-		liveBomUrl = undefined;
-		liveBomShipId = '';
-		liveDiffCommits = [];
-		liveDiffFiles = null;
-		liveDiffFrom = undefined;
-		liveDiffTo = undefined;
-		liveDiffError = null;
-		liveDiffShipId = '';
-		editingDeflatePill = false;
-		journalDeflates = {};
-		editingJournalId = null;
-		lapseModalEntry = null;
-		descExpanded = false;
-		makerFlyoutOpen = false;
-
-		outcome = 'approved';
-		deflateHours = '';
-		deflationTags = [];
-		deflationNote = '';
-		makerFeedback = '';
-		internalJustification = '';
-		technicalFeatures = '';
-		holdForSecondPass =
-			reviewerRole !== 'first_pass' && fl.some((f) => f.severity === 'high' && !f.resolvedAt);
-		loading = false;
 	}
 
 	let initialized = false;
 	async function init() {
 		if (initialized) return;
 		initialized = true;
-		queue = await adapter.listQueue();
-		const startId = initialShipId ?? queue[0]?.id;
-		if (startId) await openShip(startId);
-		else loading = false;
+		if (defaultSidebarTab && visibleSidebarTabs.some((t) => t.id === defaultSidebarTab)) {
+			sideTab = defaultSidebarTab;
+			lastSideTab = defaultSidebarTab;
+		} else if (sideTab && !visibleSidebarTabs.some((t) => t.id === sideTab)) {
+			const fallbackSide = visibleSidebarTabs[0]?.id ?? null;
+			sideTab = fallbackSide;
+			if (fallbackSide) lastSideTab = fallbackSide;
+		}
+		try {
+			queue = await adapter.listQueue();
+			const startId = initialShipId ?? queue[0]?.id;
+			if (startId) await openShip(startId);
+			else loading = false;
+		} catch (err) {
+			loading = false;
+			notify(err instanceof Error ? `Failed to load queue: ${err.message}` : 'Failed to load queue');
+		}
 	}
 
 	$effect(() => {
@@ -1214,9 +1574,10 @@
 		const shipId = ship?.id;
 		const claimFn = adapter.claimShip;
 		const releaseFn = adapter.releaseClaim;
-		if (!shipId || !claimFn || typeof window === 'undefined') return;
+		if (isLockedView || !shipId || !claimFn || typeof window === 'undefined') return;
 
 		let cancelled = false;
+		let acquiring = false;
 		lockLost = false;
 		lockHolder = null;
 		lockReason = 'idle';
@@ -1224,6 +1585,8 @@
 		lastHeartbeatAt = Date.now();
 
 		const acquire = async () => {
+			if (acquiring) return;
+			acquiring = true;
 			try {
 				const res = await claimFn(shipId);
 				if (cancelled) return;
@@ -1236,6 +1599,8 @@
 				}
 			} catch {
 				// network blip — retry on next tick
+			} finally {
+				acquiring = false;
 			}
 		};
 		void acquire();
@@ -1248,6 +1613,11 @@
 			window.addEventListener(ev, onActivity, { passive: true });
 		}
 
+		const safeRelease = () => {
+			if (!releaseFn) return;
+			Promise.resolve(releaseFn(shipId)).catch(() => {});
+		};
+
 		const timer = window.setInterval(() => {
 			if (cancelled || lockLost) return;
 			const now = Date.now();
@@ -1255,7 +1625,7 @@
 				lockReason = 'idle';
 				lockHolder = null;
 				lockLost = true;
-				void releaseFn?.(shipId);
+				safeRelease();
 				return;
 			}
 			if (now - lastHeartbeatAt >= LOCK_HEARTBEAT_MS) {
@@ -1264,7 +1634,9 @@
 		}, 30_000);
 
 		const onUnload = () => {
-			void releaseFn?.(shipId);
+			if (!(lockLost && lockReason === 'taken')) {
+				safeRelease();
+			}
 		};
 		window.addEventListener('beforeunload', onUnload);
 
@@ -1275,8 +1647,26 @@
 				window.removeEventListener(ev, onActivity);
 			}
 			window.removeEventListener('beforeunload', onUnload);
-			void releaseFn?.(shipId);
+			if (!(lockLost && lockReason === 'taken')) {
+				safeRelease();
+			}
 		};
+	});
+
+	$effect(() => {
+		if (!completedMode || !readonly || !ship) return;
+		const latestReview = ship.pastReviews?.[0];
+		if (!latestReview) return;
+		outcome = latestReview.outcome;
+		deflateHours =
+			latestReview.loggedHours !== undefined &&
+			latestReview.approvedHours !== undefined &&
+			latestReview.loggedHours > latestReview.approvedHours
+				? String(Math.round((latestReview.loggedHours - latestReview.approvedHours) * 100) / 100)
+				: '';
+		deflationNote = latestReview.deflationJustification ?? '';
+		makerFeedback = latestReview.noteToMaker ?? '';
+		internalJustification = latestReview.justification ?? '';
 	});
 
 	$effect(() => {
@@ -1288,10 +1678,19 @@
 	});
 
 	async function toggleCheck(item: RubricItem) {
-		if (!ship) return;
-		const next = !checks[item.id];
+		if (isLockedView || !ship) return;
+		const shipId = ship.id;
+		const prev = Boolean(checks[item.id]);
+		const next = !prev;
 		checks = { ...checks, [item.id]: next };
-		await adapter.saveCheck(ship.id, item.id, next);
+		try {
+			await adapter.saveCheck(shipId, item.id, next);
+		} catch (err) {
+			if (ship?.id === shipId) {
+				checks = { ...checks, [item.id]: prev };
+			}
+			notify(err instanceof Error ? `Failed to save check: ${err.message}` : 'Failed to save check');
+		}
 	}
 
 	function toggleReasonTag(tag: DeflationReasonTag) {
@@ -1301,22 +1700,28 @@
 	}
 
 	async function submitFlag() {
-		if (!ship || !flagSummary.trim()) return;
-		const created = await adapter.addFlag(ship.id, {
-			source: 'reviewer',
-			kind: flagKind,
-			severity: 'warn',
-			summary: flagSummary.trim()
-		});
-		flags = [created, ...flags];
-		flagSummary = '';
-		flagOpen = false;
-		holdForSecondPass = true;
-		notify('Flagged for second pass');
+		if (isLockedView || !ship || !flagSummary.trim()) return;
+		const shipId = ship.id;
+		try {
+			const created = await adapter.addFlag(shipId, {
+				source: 'reviewer',
+				kind: flagKind,
+				severity: 'warn',
+				summary: flagSummary.trim()
+			});
+			if (ship?.id !== shipId) return;
+			flags = [created, ...flags];
+			flagSummary = '';
+			flagOpen = false;
+			holdForSecondPass = true;
+			notify('Flagged for second pass');
+		} catch (err) {
+			notify(err instanceof Error ? `Failed to add flag: ${err.message}` : 'Failed to add flag');
+		}
 	}
 
 	function requestDecision(chosenOutcome: DecisionOutcome) {
-		if (!ship || submitting) return;
+		if (isLockedView || !ship || submitting) return;
 		const finalOutcome: DecisionOutcome =
 			chosenOutcome === 'approved' && hoursDeflated > 0
 				? 'approved_with_hours_cut'
@@ -1561,13 +1966,27 @@
 		return out;
 	}
 
-	async function loadGitHubCompare(repoSlug: string, baseSha: string, headSha: string) {
+	async function loadGitHubCompare(repoSlug: string, baseSha: string, headSha: string, expectedShipId?: string) {
+		if (!SAFE_GH_SLUG_RE.test(repoSlug)) return;
+		const safeBase = safeGitSha(baseSha);
+		const safeHead = safeGitSha(headSha);
+		if (!safeBase || !safeHead) return;
+		const sid = expectedShipId ?? ship?.id;
+		const seq = ++diffLoadSeq;
+		diffAbort?.abort();
+		const ctrl = new AbortController();
+		diffAbort = ctrl;
+
 		liveDiffLoading = true;
 		liveDiffError = null;
-		liveDiffFrom = baseSha;
-		liveDiffTo = headSha;
+		liveDiffFrom = safeBase;
+		liveDiffTo = safeHead;
 		try {
-			const res = await fetch(`https://api.github.com/repos/${repoSlug}/compare/${baseSha}...${headSha}`);
+			const res = await fetch(
+				`https://api.github.com/repos/${repoSlug}/compare/${safeBase}...${safeHead}`,
+				{ signal: ctrl.signal }
+			);
+			if (seq !== diffLoadSeq || (sid && ship?.id !== sid)) return;
 			if (!res.ok) {
 				liveDiffError = `GitHub compare returned HTTP ${res.status}.`;
 				liveDiffFiles = [];
@@ -1582,6 +2001,7 @@
 					patch?: string;
 				}>;
 			};
+			if (seq !== diffLoadSeq || (sid && ship?.id !== sid)) return;
 			liveDiffFiles = (data.files ?? []).map((f) => ({
 				path: f.filename,
 				status:
@@ -1596,11 +2016,15 @@
 				deletions: f.deletions ?? 0,
 				hunks: parseGitHubPatch(f.patch)
 			}));
-		} catch {
+		} catch (err) {
+			if (ctrl.signal.aborted || seq !== diffLoadSeq || (sid && ship?.id !== sid)) return;
 			liveDiffError = 'Failed to load diff from GitHub.';
 			liveDiffFiles = [];
+			void err;
 		} finally {
-			liveDiffLoading = false;
+			if (seq === diffLoadSeq && (!sid || ship?.id === sid)) {
+				liveDiffLoading = false;
+			}
 		}
 	}
 	let hwRestoreLeftOnClose = false;
@@ -1639,16 +2063,22 @@
 		if (ship?.repoUrl && liveDiffShipId !== ship.id) {
 			const sid = ship.id;
 			liveDiffShipId = sid;
-			const m = ship.repoUrl.match(/github\.com\/([^/]+\/[^/]+?)(?:\.git|\/|$)/i);
-			if (m) {
-				const repoSlug = m[1];
+			const repoSlug = safeGithubRepoSlug(ship.repoUrl);
+			if (repoSlug) {
 				const prevSha = ship.previousShipCommitSha;
+				const seq = ++diffLoadSeq;
+				diffAbort?.abort();
+				const ctrl = new AbortController();
+				diffAbort = ctrl;
 				liveDiffLoading = true;
 				liveDiffError = null;
-				fetch(`https://api.github.com/repos/${repoSlug}/commits?per_page=15`)
+				fetch(`https://api.github.com/repos/${repoSlug}/commits?per_page=15`, {
+					signal: ctrl.signal
+				})
 					.then((r) => (r.ok ? r.json() : []))
 					.then(async (list: Array<{ sha: string; commit: { message: string; author?: { date?: string } } }>) => {
-						if (ship?.id !== sid || !Array.isArray(list) || list.length === 0) {
+						if (ctrl.signal.aborted || seq !== diffLoadSeq || ship?.id !== sid) return;
+						if (!Array.isArray(list) || list.length === 0) {
 							liveDiffLoading = false;
 							return;
 						}
@@ -1659,9 +2089,10 @@
 						}));
 						const headSha = list[0].sha;
 						const baseSha = prevSha && prevSha !== headSha ? prevSha : (list[Math.min(5, list.length - 1)]?.sha ?? headSha);
-						await loadGitHubCompare(repoSlug, baseSha, headSha);
+						await loadGitHubCompare(repoSlug, baseSha, headSha, sid);
 					})
 					.catch(() => {
+						if (ctrl.signal.aborted || seq !== diffLoadSeq || ship?.id !== sid) return;
 						liveDiffError = 'Failed to fetch commit history from GitHub.';
 						liveDiffLoading = false;
 					});
@@ -1670,18 +2101,23 @@
 		if (activeTab === 'bom' && ship?.kind === 'hardware' && ship.repoUrl && liveBomShipId !== ship.id) {
 			const sid = ship.id;
 			liveBomShipId = sid;
-			const m = ship.repoUrl.match(/github\.com\/([^/]+\/[^/]+?)(?:\.git|\/|$)/i);
-			if (m) {
-				const repoSlug = m[1];
-				const ref = ship.repoCommitSha || 'main';
+			const repoSlug = safeGithubRepoSlug(ship.repoUrl);
+			if (repoSlug) {
+				bomAbort?.abort();
+				const ctrl = new AbortController();
+				bomAbort = ctrl;
+				const ref = safeGitSha(ship.repoCommitSha) ?? 'main';
 				const candidates = ['BOM/BOM.csv', 'BOM/bom.csv', 'bom.csv', 'BOM.csv'];
 				(async () => {
 					for (const p of candidates) {
+						if (ctrl.signal.aborted || ship?.id !== sid) return;
 						try {
-							const res = await fetch(`https://raw.githubusercontent.com/${repoSlug}/${ref}/${p}`);
+							const res = await fetch(`https://raw.githubusercontent.com/${repoSlug}/${ref}/${p}`, {
+								signal: ctrl.signal
+							});
 							if (res.ok) {
 								const txt = await res.text();
-								if (ship?.id === sid && txt.trim()) {
+								if (!ctrl.signal.aborted && ship?.id === sid && txt.trim()) {
 									liveBomCsv = txt;
 									liveBomUrl = `https://github.com/${repoSlug}/blob/${ref}/${p}`;
 									break;
@@ -1960,17 +2396,19 @@
 
 	function cancelPendingDecision() {
 		pendingOutcome = null;
+		pendingReturnFirstPass = false;
 	}
 
 	async function confirmPendingDecision() {
 		if (!pendingOutcome) return;
 		const chosen = pendingOutcome;
 		pendingOutcome = null;
+		pendingReturnFirstPass = false;
 		await submit(chosen);
 	}
 
 	async function submit(chosenOutcome?: DecisionOutcome) {
-		if (!ship || submitting) return;
+		if (isLockedView || !ship || submitting) return;
 		const finalOutcome: DecisionOutcome =
 			chosenOutcome === 'approved' && hoursDeflated > 0
 				? 'approved_with_hours_cut'
@@ -1984,23 +2422,86 @@
 			return;
 		}
 		submitting = true;
-		await adapter.submitDecision(ship.id, {
-			outcome: finalOutcome,
-			returnSeverity: finalOutcome === 'changes_requested' ? returnSeverity : undefined,
-			approvedHours:
-				finalOutcome === 'approved' || finalOutcome === 'approved_with_hours_cut'
-					? approvedNum
-					: undefined,
-			deflationReasonTags: finalOutcome === 'approved_with_hours_cut' ? deflationTags : [],
-			deflationNote:
-				finalOutcome === 'approved_with_hours_cut' ? deflationNote.trim() || undefined : undefined,
-			makerFeedback: makerFeedback.trim(),
-			internalNote: internalJustification.trim() || undefined,
-			technicalFeatures: technicalFeatures.trim() || undefined,
-			holdForSecondPass: reviewerRole !== 'first_pass' ? holdForSecondPass : false
-		});
-		submitting = false;
-		notify(`Saved: ${finalOutcome.replaceAll('_', ' ')}`);
+		try {
+			await adapter.submitDecision(ship.id, {
+				outcome: finalOutcome,
+				returnSeverity: finalOutcome === 'changes_requested' ? returnSeverity : undefined,
+				approvedHours:
+					finalOutcome === 'approved' || finalOutcome === 'approved_with_hours_cut'
+						? approvedNum
+						: undefined,
+				deflationReasonTags: finalOutcome === 'approved_with_hours_cut' ? deflationTags : [],
+				deflationNote:
+					finalOutcome === 'approved_with_hours_cut' ? deflationNote.trim() || undefined : undefined,
+				makerFeedback: makerFeedback.trim(),
+				internalNote: internalJustification.trim() || undefined,
+				technicalFeatures: technicalFeatures.trim() || undefined,
+				holdForSecondPass:
+					!secondPassMode && reviewerRole !== 'first_pass' && !skipSecondPassQueue
+						? holdForSecondPass
+						: false
+			});
+			notify(`Saved: ${finalOutcome.replaceAll('_', ' ')}`);
+			if (completedMode && ship) {
+				const savedApproved =
+					finalOutcome === 'approved' || finalOutcome === 'approved_with_hours_cut'
+						? approvedNum
+						: undefined;
+				const existingReviews = ship.pastReviews ?? [];
+				const prev = existingReviews[0];
+				if (prev) {
+					ship = {
+						...ship,
+						pastReviews: [
+							{
+								...prev,
+								outcome: finalOutcome,
+								approvedHours: savedApproved,
+								noteToMaker: makerFeedback.trim(),
+								justification: internalJustification.trim() || undefined,
+								deflationJustification:
+									finalOutcome === 'approved_with_hours_cut'
+										? deflationNote.trim() || undefined
+										: undefined,
+								reviewedAt: new Date().toISOString()
+							},
+							...existingReviews.slice(1)
+						]
+					};
+				}
+				onDecisionSaved?.({
+					outcome: finalOutcome,
+					makerFeedback: makerFeedback.trim(),
+					approvedHours: savedApproved
+				});
+			}
+		} catch (err) {
+			notify(err instanceof Error ? `Failed to save decision: ${err.message}` : 'Failed to save decision');
+		} finally {
+			submitting = false;
+		}
+	}
+
+	let returningToFirstPass = $state(false);
+	let pendingReturnFirstPass = $state(false);
+	function requestReturnToFirstPass() {
+		if (!ship || !onReturnToFirstPass || returningToFirstPass || submitting || isLockedView) return;
+		pendingReturnFirstPass = true;
+	}
+	function cancelReturnToFirstPass() {
+		pendingReturnFirstPass = false;
+	}
+	async function confirmReturnToFirstPass() {
+		if (!ship || !onReturnToFirstPass || returningToFirstPass || submitting || isLockedView) return;
+		pendingReturnFirstPass = false;
+		returningToFirstPass = true;
+		try {
+			await onReturnToFirstPass(ship.id);
+		} catch (err) {
+			notify(err instanceof Error ? err.message : 'Failed to return ship to 1st pass');
+		} finally {
+			returningToFirstPass = false;
+		}
 	}
 
 	function startRejectDrag(e: PointerEvent) {
@@ -2017,13 +2518,25 @@
 			const next = Math.max(0, Math.min(maxX, startOffset + (ev.clientX - startClientX)));
 			rejectProgress = next / maxX;
 		};
-		const up = () => {
+		const cleanupReject = () => {
 			window.removeEventListener('pointermove', move);
 			window.removeEventListener('pointerup', up);
+			window.removeEventListener('pointercancel', cancel);
+			if (activeRejectCleanup === cleanupReject) activeRejectCleanup = null;
+		};
+		const cancel = () => {
+			cleanupReject();
+			rejectDragging = false;
+			rejectProgress = 0;
+		};
+		const up = () => {
+			cleanupReject();
 			rejectDragging = false;
 			if (rejectProgress > 0.5) {
 				rejectProgress = 1;
-				setTimeout(() => {
+				clearRejectTimer();
+				rejectTimer = setTimeout(() => {
+					rejectTimer = null;
 					requestDecision('rejected');
 					rejectProgress = 0;
 				}, 320);
@@ -2031,8 +2544,11 @@
 				rejectProgress = 0;
 			}
 		};
+		activeRejectCleanup?.();
+		activeRejectCleanup = cleanupReject;
 		window.addEventListener('pointermove', move);
 		window.addEventListener('pointerup', up);
+		window.addEventListener('pointercancel', cancel);
 	}
 
 	function stepShip(delta: number) {
@@ -2040,7 +2556,103 @@
 		if (target) void openShip(target.id);
 	}
 
+	function findNextShipId(): string | null {
+		const curId = ship?.id ?? initialShipId;
+		if (queue.length === 0) return null;
+		if (currentIndex >= 0) {
+			for (let i = currentIndex + 1; i < queue.length; i++) {
+				if (queue[i].id !== curId) return queue[i].id;
+			}
+			return null;
+		}
+		return queue.find((item) => item.id !== curId)?.id ?? null;
+	}
+
+	function skipSelfReviewShip() {
+		const nextId = findNextShipId();
+		if (onSkipShip) {
+			onSkipShip(nextId);
+			return;
+		}
+		if (nextId) {
+			void openShip(nextId);
+		} else if (typeof window !== 'undefined') {
+			window.location.href = '/queue';
+		}
+	}
+
+	function formatComboFromEvent(e: KeyboardEvent): string | null {
+		if (['Shift', 'Control', 'Meta', 'Alt', 'CapsLock', 'Tab'].includes(e.key)) return null;
+		const parts: string[] = [];
+		if (e.metaKey || e.ctrlKey) parts.push('Mod');
+		if (e.altKey) parts.push('Alt');
+		if (e.shiftKey) parts.push('Shift');
+		const key = e.key === ' ' ? 'Space' : e.key.length === 1 ? e.key.toUpperCase() : e.key;
+		parts.push(key);
+		return parts.join('+');
+	}
+
+	function bindingFor(id: string, fallback: string): string {
+		return (shortcuts?.[id] ?? fallback).trim().toUpperCase();
+	}
+
+	let isMacPlatform = $derived(
+		typeof navigator !== 'undefined' &&
+			/mac|iphone|ipad|ipod/i.test(navigator.platform || navigator.userAgent)
+	);
+	function formatShortcutHint(combo: string): string {
+		const parts = combo
+			.split('+')
+			.map((p) => p.trim())
+			.filter(Boolean);
+		if (isMacPlatform) {
+			return parts
+				.map((p) => {
+					const u = p.toUpperCase();
+					if (u === 'MOD' || u === 'CMD' || u === 'META') return '⌘';
+					if (u === 'ALT' || u === 'OPTION') return '⌥';
+					if (u === 'SHIFT') return '⇧';
+					if (u === 'CTRL' || u === 'CONTROL') return '⌃';
+					if (u === 'ENTER') return '↵';
+					if (u === 'BACKSPACE') return '⌫';
+					return u.length === 1 ? u : p;
+				})
+				.join('');
+		}
+		return parts
+			.map((p) => {
+				const u = p.toUpperCase();
+				if (u === 'MOD') return 'Ctrl';
+				return u.length === 1 ? u : p.charAt(0).toUpperCase() + p.slice(1).toLowerCase();
+			})
+			.join('+');
+	}
+	let approveHint = $derived(formatShortcutHint(shortcuts?.decision_approve ?? 'Mod+Alt+Enter'));
+	let returnHint = $derived(formatShortcutHint(shortcuts?.decision_return ?? 'Mod+Alt+Backspace'));
+	let rejectHint = $derived(formatShortcutHint(shortcuts?.decision_reject ?? 'Mod+Alt+R'));
+	let sendBackHint = $derived(
+		formatShortcutHint(shortcuts?.decision_return_first_pass ?? 'Mod+Alt+Shift+Backspace')
+	);
+
 	function handleKey(e: KeyboardEvent) {
+		if (e.ctrlKey && e.key === 'Escape') {
+			e.preventDefault();
+			const backEl = document.querySelector<HTMLAnchorElement>('header.actionbar a.back');
+			if (backEl) {
+				backEl.click();
+			} else if (typeof window !== 'undefined') {
+				window.location.href = safeHref(backHref) ?? '/queue';
+			}
+			return;
+		}
+		if (selfReviewBlocked && !completedMode) return;
+		if (spacesModalOpen) {
+			if (e.key === 'Escape') {
+				e.preventDefault();
+				spacesModalOpen = false;
+			}
+			return;
+		}
 		if (coverModalOpen) {
 			if (e.key === 'Escape') {
 				e.preventDefault();
@@ -2085,6 +2697,16 @@
 			}
 			return;
 		}
+		if (pendingReturnFirstPass) {
+			if (e.key === 'Escape') {
+				e.preventDefault();
+				cancelReturnToFirstPass();
+			} else if (e.key === 'Enter') {
+				e.preventDefault();
+				void confirmReturnToFirstPass();
+			}
+			return;
+		}
 		if (pendingOutcome) {
 			if (e.key === 'Escape') {
 				e.preventDefault();
@@ -2096,15 +2718,129 @@
 			return;
 		}
 		const target = e.target as HTMLElement | null;
-		if (target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) return;
-		if (e.key === 'j') stepShip(1);
-		else if (e.key === 'k') stepShip(-1);
-		else if (e.key === 'd') toggleSide('decision');
-		else if (e.key === 'c') toggleSide('checklist');
-		else if (e.key === 'f') toggleSide('checks');
-		else if (e.key === 'p') toggleSide('pinboard');
-		else if (e.key === 'h') toggleSide('reviews');
-		else if (e.key === 'Escape' && sideTab) sideTab = null;
+		const typing = Boolean(target && (['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName) || target.isContentEditable));
+		const combo = formatComboFromEvent(e)?.toUpperCase() ?? null;
+		if (!combo) return;
+
+		// Decision chords work even when focused in decision notes (⌘⌥ on Mac, Ctrl+Alt on Win/Linux)
+		if (!isLockedView) {
+			if (combo === bindingFor('decision_approve', 'Mod+Alt+Enter')) {
+				e.preventDefault();
+				const approveBtn = document.querySelector<HTMLButtonElement>('.btn-approve');
+				approveBtn?.focus();
+				return;
+			}
+			if (combo === bindingFor('decision_return', 'Mod+Alt+Backspace')) {
+				e.preventDefault();
+				if (!submitting) requestDecision('changes_requested');
+				return;
+			}
+			if (combo === bindingFor('decision_reject', 'Mod+Alt+R')) {
+				e.preventDefault();
+				if (!submitting) requestDecision('rejected');
+				return;
+			}
+			if (
+				secondPassMode &&
+				onReturnToFirstPass &&
+				combo === bindingFor('decision_return_first_pass', 'Mod+Alt+Shift+Backspace')
+			) {
+				e.preventDefault();
+				if (!submitting && !returningToFirstPass) requestReturnToFirstPass();
+				return;
+			}
+		}
+
+		// Ship prev / next navigation (Alt+ArrowLeft / Alt+ArrowRight by default)
+		if (!isLockedView && combo === bindingFor('nav_next_ship', 'Alt+ArrowRight')) {
+			e.preventDefault();
+			stepShip(1);
+			return;
+		}
+		if (!isLockedView && combo === bindingFor('nav_prev_ship', 'Alt+ArrowLeft')) {
+			e.preventDefault();
+			stepShip(-1);
+			return;
+		}
+
+		if (typing) return;
+
+		// Sub-tab shortcuts (Alt+1, Alt+2, ... on tabs that have their own inner tab switcher)
+		if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+			const digitMatch = /^Digit([1-9])$/.exec(e.code);
+			if (digitMatch) {
+				const slot = Number(digitMatch[1]);
+				if (activeTab === 'overview') {
+					if (slot === 1) {
+						e.preventDefault();
+						overviewSubTab = 'journal';
+						return;
+					}
+					if (slot === 2) {
+						e.preventDefault();
+						overviewSubTab = 'readme';
+						return;
+					}
+				} else if (activeTab === 'hardware') {
+					if (slot === 1) {
+						e.preventDefault();
+						hwSubTab = 'viewer';
+						return;
+					}
+					if (slot === 2) {
+						e.preventDefault();
+						hwSubTab = 'checks';
+						return;
+					}
+				}
+			}
+		}
+
+		// Positional bottom tab shortcuts (1-7 match visible tabs left-to-right, plus 8-9 for custom tabs)
+		for (let slot = 1; slot <= 9; slot++) {
+			const fallback = String(slot);
+			const bound = bindingFor(`tab_slot_${slot}`, fallback);
+			if (combo === bound) {
+				const targetTab = availableTabs[slot - 1];
+				if (targetTab) {
+					e.preventDefault();
+					activeTab = targetTab.id;
+				}
+				return;
+			}
+		}
+
+		// Sidebar tab toggles (rebound keys replace default letter bindings)
+		const sideBindings: Array<[string, string, string]> = [
+			['side_decision', 'D', 'decision'],
+			['side_pinboard', 'P', 'pinboard'],
+			['side_checks', 'F', 'checks'],
+			['side_checklist', 'C', 'checklist'],
+			['side_reviews', 'H', 'reviews']
+		];
+		const overriddenSideIds = new Set(sideBindings.map(([, , sideId]) => sideId));
+		for (const [id, def, sideId] of sideBindings) {
+			if (combo === bindingFor(id, def)) {
+				if (visibleSidebarTabs.some((t) => t.id === sideId)) {
+					e.preventDefault();
+					toggleSide(sideId);
+				}
+				return;
+			}
+		}
+
+		const keyLower = e.key.toLowerCase();
+		const matchedSide = visibleSidebarTabs.find(
+			(t) => !overriddenSideIds.has(t.id) && t.shortcut?.toLowerCase() === keyLower
+		);
+		if (matchedSide) {
+			toggleSide(matchedSide.id);
+		} else if (
+			(combo === bindingFor('global_escape', 'Escape') || e.key === 'Escape') &&
+			sideTab
+		) {
+			sideTab = null;
+		}
 	}
 </script>
 
@@ -2121,24 +2857,50 @@
 	<!-- Minimal calm top action bar -->
 	<header class="actionbar">
 		<div class="ab-left">
-			<a class="back t-press icon-inline" href="/queue">
+			<a class="back t-press icon-inline" href={safeHref(backHref) ?? '/queue'}>
 				<ArrowLeft size={14} weight="bold" />
-				<span>Queue</span>
+				<span>{backLabel}</span>
 			</a>
 			<span class="divider"></span>
-			<span class="pos num">
-				<strong>{currentIndex >= 0 ? currentIndex + 1 : 0}</strong> / {queue.length}
-			</span>
-			<div class="pager">
-				<button type="button" class="t-press-icon" disabled={!hasPrev} onclick={() => stepShip(-1)} title="Previous (K)" aria-label="Previous submission">
-					<CaretLeft size={14} weight="bold" />
-				</button>
-				<button type="button" class="t-press-icon" disabled={!hasNext} onclick={() => stepShip(1)} title="Next (J)" aria-label="Next submission">
-					<CaretRight size={14} weight="bold" />
-				</button>
-			</div>
+			{#if selfReviewBlocked && !completedMode}
+				<span class="ro-pill">
+					<LockSimple size={11} weight="bold" />
+					<span>Self-review blocked</span>
+				</span>
+			{:else if secondPassMode}
+				<span class="ro-pill is-sp">
+					<span>2nd pass</span>
+				</span>
+			{:else if readonly || completedMode}
+				<span class="ro-pill" class:is-editing={completedMode && !readonly}>
+					<LockSimple size={11} weight="bold" />
+					<span>{readonly ? 'Read-only' : 'Editing'}</span>
+				</span>
+				{#if readonlyStatus}
+					<span
+						class="ro-status"
+						class:is-ok={/approve/i.test(readonlyStatus)}
+						class:is-warn={/return|pending/i.test(readonlyStatus)}
+						class:is-danger={/reject/i.test(readonlyStatus)}
+					>
+						{readonlyStatus}
+					</span>
+				{/if}
+			{:else}
+				<span class="pos num">
+					<strong>{currentIndex >= 0 ? currentIndex + 1 : 0}</strong> / {queue.length}
+				</span>
+				<div class="pager">
+					<button type="button" class="t-press-icon" disabled={!hasPrev} onclick={() => stepShip(-1)} title="Previous (K)" aria-label="Previous submission">
+						<CaretLeft size={14} weight="bold" />
+					</button>
+					<button type="button" class="t-press-icon" disabled={!hasNext} onclick={() => stepShip(1)} title="Next (J)" aria-label="Next submission">
+						<CaretRight size={14} weight="bold" />
+					</button>
+				</div>
+			{/if}
 			{#if activeTab !== 'overview' && ship}
-				{@const abCover = ship.coverImageUrl ?? ship.screenshots?.[0]}
+				{@const abCover = safeHref(ship.coverImageUrl ?? ship.screenshots?.[0])}
 				{@const abMaker = ship.maker?.fullName ?? ship.makerName}
 				<span class="divider"></span>
 				<button
@@ -2181,6 +2943,9 @@
 		</div>
 
 		<div class="ab-right">
+			{#if (readonly || completedMode) && readonlyHeaderAction && ship}
+				{@render readonlyHeaderAction(ship)}
+			{/if}
 			<button
 				type="button"
 				class="icon-btn t-press-icon"
@@ -2195,13 +2960,13 @@
 				{/if}
 			</button>
 			<a
-				href={settingsHref}
+				href={safeHref(settingsHref) ?? '/settings'}
 				class="pfp-btn t-press-icon"
 				aria-label="Settings"
 				title="Settings"
 			>
-				{#if reviewerAvatarUrl}
-					<img class="pfp-img" src={reviewerAvatarUrl} alt="" />
+				{#if safeHref(reviewerAvatarUrl)}
+					<img class="pfp-img" src={safeHref(reviewerAvatarUrl)} alt="" />
 				{:else}
 					<span class="pfp-fallback" style="--hue: {pastAvatarHue(reviewerName)}">
 						{pastInitials(reviewerName)}
@@ -2334,7 +3099,12 @@
 					{#key `${activeId}-${activeTab}`}
 						<div class={tabDir === 'right' ? 't-dir-right' : 't-dir-left'}>
 							{#if activeTab === 'overview'}
-								{@const coverUrl = ship.coverImageUrl ?? ship.screenshots?.[0]}
+								{@const coverUrl = safeHref(ship.coverImageUrl ?? ship.screenshots?.[0])}
+								{@const makerAvatar = safeHref(ship.maker?.avatarUrl)}
+								{@const makerGhUser = safeGithubUsername(ship.maker?.githubUsername)}
+								{@const safeRepoUrl = safeHref(ship.repoUrl)}
+								{@const safeDemoUrl = safeHref(ship.demoUrl)}
+								{@const safeJournalUrl = safeHref(ship.journalUrl)}
 								{@const makerNameDisplay = ship.maker?.fullName ?? ship.makerName}
 								{@const descText = ship.projectDescription ?? ship.makerNotes}
 								<div class="proj-head" class:has-cover={Boolean(coverUrl)}>
@@ -2379,8 +3149,8 @@
 													aria-expanded={makerFlyoutOpen}
 													onclick={() => (makerFlyoutOpen = !makerFlyoutOpen)}
 												>
-													{#if ship.maker?.avatarUrl}
-														<img class="maker-pill-av" src={ship.maker.avatarUrl} alt="" />
+													{#if makerAvatar}
+														<img class="maker-pill-av" src={makerAvatar} alt="" />
 													{:else}
 														<span
 															class="maker-pill-av fallback"
@@ -2396,8 +3166,8 @@
 												{#if makerFlyoutOpen}
 													<div class="maker-flyout t-modal" role="dialog" aria-label="Maker details">
 														<div class="mf-head">
-															{#if ship.maker?.avatarUrl}
-																<img class="mf-av" src={ship.maker.avatarUrl} alt="" />
+															{#if makerAvatar}
+																<img class="mf-av" src={makerAvatar} alt="" />
 															{:else}
 																<span
 																	class="mf-av fallback"
@@ -2429,16 +3199,16 @@
 																	<code class="mf-v">{ship.maker.slackId}</code>
 																</div>
 															{/if}
-															{#if ship.maker?.githubUsername}
+															{#if makerGhUser}
 																<div class="mf-row">
 																	<span class="mf-k">GitHub</span>
 																	<a
 																		class="mf-v link"
-																		href="https://github.com/{ship.maker.githubUsername}"
+																		href="https://github.com/{makerGhUser}"
 																		target="_blank"
 																		rel="noreferrer"
 																	>
-																		@{ship.maker.githubUsername}
+																		@{makerGhUser}
 																	</a>
 																</div>
 															{/if}
@@ -2464,22 +3234,22 @@
 												<span class="sep">·</span>
 												<code class="sha">{ship.repoCommitSha.slice(0, 7)}</code>
 											{/if}
-											{#if ship.repoUrl || ship.demoUrl || ship.journalUrl}
+											{#if safeRepoUrl || safeDemoUrl || safeJournalUrl}
 												<span class="meta-links">
-													{#if ship.repoUrl}
-														<a class="icon-inline" href={ship.repoUrl} target="_blank" rel="noreferrer">
+													{#if safeRepoUrl}
+														<a class="icon-inline" href={safeRepoUrl} target="_blank" rel="noreferrer">
 															<HackClubIcon glyph="github" size={14} />
 															<span>Repo</span>
 														</a>
 													{/if}
-													{#if ship.demoUrl}
-														<a class="icon-inline" href={ship.demoUrl} target="_blank" rel="noreferrer">
+													{#if safeDemoUrl}
+														<a class="icon-inline" href={safeDemoUrl} target="_blank" rel="noreferrer">
 															<HackClubIcon glyph="external" size={14} />
 															<span>Demo</span>
 														</a>
 													{/if}
-													{#if ship.journalUrl}
-														<a class="icon-inline" href={ship.journalUrl} target="_blank" rel="noreferrer">
+													{#if safeJournalUrl}
+														<a class="icon-inline" href={safeJournalUrl} target="_blank" rel="noreferrer">
 															<HackClubIcon glyph="code" size={14} />
 															<span>Journal</span>
 														</a>
@@ -2541,16 +3311,19 @@
 
 																	<div class="je-actions">
 																		{#if lapses.length === 1}
-																			<a
-																				class="je-lapse-btn"
-																				href={lapses[0].url}
-																				target="_blank"
-																				rel="noreferrer"
-																				title={lapses[0].label ?? 'Open timelapse'}
-																			>
-																				<PlayCircle size={13} weight="regular" />
-																				<span>Lapse</span>
-																			</a>
+																			{@const firstLapseUrl = safeHref(lapses[0].url)}
+																			{#if firstLapseUrl}
+																				<a
+																					class="je-lapse-btn"
+																					href={firstLapseUrl}
+																					target="_blank"
+																					rel="noreferrer"
+																					title={lapses[0].label ?? 'Open timelapse'}
+																				>
+																					<PlayCircle size={13} weight="regular" />
+																					<span>Lapse</span>
+																				</a>
+																			{/if}
 																		{:else if lapses.length > 1}
 																			<button
 																				type="button"
@@ -2667,7 +3440,7 @@
 									{/if}
 								</div>
 							{:else if activeTab === 'diff'}
-								{@const repoMatch = ship.repoUrl?.match(/github\.com\/([^/]+\/[^/]+?)(?:\.git|\/|$)/i)}
+								{@const diffRepoSlug = safeGithubRepoSlug(ship.repoUrl)}
 								<DiffViewer
 									files={liveDiffFiles ?? ship.diffSinceLastShip}
 									fromSha={liveDiffFrom ?? ship.previousShipCommitSha}
@@ -2676,21 +3449,23 @@
 									loading={liveDiffLoading}
 									error={liveDiffError}
 									repoUrl={ship.repoUrl}
-									onCompareChange={repoMatch
-										? (baseSha, headSha) => void loadGitHubCompare(repoMatch[1], baseSha, headSha)
+									onCompareChange={diffRepoSlug
+										? (baseSha, headSha) => void loadGitHubCompare(diffRepoSlug, baseSha, headSha, ship?.id)
 										: undefined}
 								/>
 							{:else if activeTab === 'code'}
-								{@const codeRepoMatch = ship.repoUrl?.match(/github\.com\/([^/]+\/[^/]+?)(?:\.git|\/|$)/i)}
-								{#if codeRepoMatch}
-									{@const repoSlug = codeRepoMatch[1]}
+								{@const codeRepoSlug = safeGithubRepoSlug(ship.repoUrl)}
+								{#if codeRepoSlug}
+									{@const repoSlug = codeRepoSlug}
 									{@const cloneUrl = `https://github.com/${repoSlug}.git`}
 									<div class="code-ide-wrap">
 										<iframe
 											class="code-ide-frame"
 											src="https://github1s.com/{repoSlug}"
 											title="VS Code viewer for {repoSlug}"
-											allow="clipboard-read; clipboard-write"
+											allow="clipboard-write"
+											referrerpolicy="no-referrer"
+											sandbox="allow-scripts allow-same-origin allow-forms"
 										></iframe>
 										<button
 											type="button"
@@ -2706,8 +3481,7 @@
 										</button>
 									</div>
 									{#if spacesModalOpen}
-										{@const repoName = repoSlug.split('/')[1] ?? repoSlug}
-										{@const quickCmd = `git clone ${cloneUrl} && cd ${repoName}`}
+										{@const quickCmd = buildSpacesCommand(cloneUrl, ship.repoCommitSha)}
 										<!-- svelte-ignore a11y_click_events_have_key_events -->
 										<!-- svelte-ignore a11y_no_static_element_interactions -->
 										<div
@@ -2899,17 +3673,20 @@
 									{:else}
 										<div class="past-grid">
 											{#each pastProjects as p (p.id)}
-												{@const showCover = Boolean(p.screenshotUrl && !failedPastCovers[p.id])}
+												{@const safeCover = safeHref(p.screenshotUrl)}
+												{@const safePDemo = safeHref(p.demoUrl)}
+												{@const safePRepo = safeHref(p.repoUrl)}
+												{@const showCover = Boolean(safeCover && !failedPastCovers[p.id])}
 												<article class="past-card">
-													{#if showCover}
+													{#if showCover && safeCover}
 														<button
 															type="button"
 															class="past-cover-btn"
-															onclick={() => openCoverModal(p.screenshotUrl!, p.name)}
+															onclick={() => openCoverModal(safeCover, p.name)}
 															title="Expand cover image"
 														>
 															<img
-																src={p.screenshotUrl}
+																src={safeCover}
 																alt="{p.name} cover"
 																loading="lazy"
 																onerror={() => {
@@ -2924,7 +3701,7 @@
 													<div class="past-card-body">
 														<div class="past-card-top">
 															<h3 class="past-card-name">{p.name}</h3>
-															<span class="badge ok">{p.lastStatus.replaceAll('_', ' ')}</span>
+															<span class="badge {pastProjectStatusTone(p.lastStatus)}">{p.lastStatus.replaceAll('_', ' ')}</span>
 														</div>
 														{#if !showCover && (p.program || p.kind)}
 															<div class="past-chips">
@@ -2945,14 +3722,14 @@
 																{/if}
 															</div>
 															<div class="past-actions">
-																{#if p.demoUrl && p.demoUrl !== p.repoUrl}
-																	<a class="past-act" href={p.demoUrl} target="_blank" rel="noreferrer noopener">
+																{#if safePDemo && p.demoUrl !== p.repoUrl}
+																	<a class="past-act" href={safePDemo} target="_blank" rel="noreferrer noopener">
 																		<span>Demo</span>
 																		<ArrowSquareOut size={11} weight="regular" />
 																	</a>
 																{/if}
-																{#if p.repoUrl}
-																	<a class="past-act" href={p.repoUrl} target="_blank" rel="noreferrer noopener">
+																{#if safePRepo}
+																	<a class="past-act" href={safePRepo} target="_blank" rel="noreferrer noopener">
 																		<span>Repo</span>
 																		<ArrowSquareOut size={11} weight="regular" />
 																	</a>
@@ -2965,6 +3742,11 @@
 										</div>
 									{/if}
 								</section>
+							{:else if activeTabMeta?.component}
+								{@const CustomTab = activeTabMeta.component}
+								<CustomTab {ship} {activeId} {pastProjects} {rubric} {preChecks} {flags} />
+							{:else if customTabContent}
+								{@render customTabContent(activeTab, ship)}
 							{/if}
 						</div>
 					{/key}
@@ -2973,7 +3755,7 @@
 			{/if}
 		</main>
 
-		{#if ship}
+		{#if ship && !isLockedView && !completedMode}
 			<section
 				class="detached-pinboard-full"
 				class:is-open={pinboardDetached}
@@ -3016,6 +3798,7 @@
 						textureUrl={pinboardTextureUrl}
 						{editingPinId}
 						wide
+						enterBehavior={pinboardEnter}
 						onRemove={removePin}
 						onUpdateNote={updatePinNote}
 						onEndEdit={() => (editingPinId = null)}
@@ -3111,146 +3894,251 @@
 					onpointerdown={(e) => startDrawerDrag(e)}
 				></div>
 
-				<!-- Physical folder tabs attached flush to the LEFT edge -->
+				<!-- Physical folder tabs attached flush to the LEFT edge (modular via sidebarTabs prop) -->
 				<nav
 					class="folder-rail"
 					aria-label="Sidebar sections"
 					bind:this={railSlotEl}
 				>
-					<button
-						type="button"
-						class="folder-tab"
-						class:active={(sideTab ?? lastSideTab) === 'decision' && !(floatingTab === 'redock' && floatingSnapped)}
-						class:is-dormant={sideTab === null}
-						onpointerdown={(e) => startDrawerDrag(e, 'decision')}
-						onclick={() => toggleSide('decision')}
-						title="Decision (D) — drag to open/close"
-					>
-						{#if (sideTab ?? lastSideTab) === 'decision' && !(floatingTab === 'redock' && floatingSnapped)}
-							<svg class="ear top" viewBox="0 0 37 22" fill="none" aria-hidden="true">
-								<path d="M 35.5 0 C 35.5 7.2, 31.7 11, 24.5 11 L 11.5 11 C 4.3 11, 0.5 14.8, 0.5 22 L 37 22 L 37 0 Z" fill="var(--tab-bg)" />
-								<path d="M 35.5 0 C 35.5 7.2, 31.7 11, 24.5 11 L 11.5 11 C 4.3 11, 0.5 14.8, 0.5 22" stroke="var(--tab-border)" stroke-width="1" />
-							</svg>
-							<svg class="ear bottom" viewBox="0 0 37 22" fill="none" aria-hidden="true">
-								<path d="M 35.5 0 C 35.5 7.2, 31.7 11, 24.5 11 L 11.5 11 C 4.3 11, 0.5 14.8, 0.5 22 L 37 22 L 37 0 Z" fill="var(--tab-bg)" />
-								<path d="M 35.5 0 C 35.5 7.2, 31.7 11, 24.5 11 L 11.5 11 C 4.3 11, 0.5 14.8, 0.5 22" stroke="var(--tab-border)" stroke-width="1" />
-							</svg>
+					{#each topSidebarTabs as st (st.id)}
+						{#if st.id === 'decision'}
+							<button
+								type="button"
+								class="folder-tab"
+								class:active={(sideTab ?? lastSideTab) === 'decision' && !(floatingTab === 'redock' && floatingSnapped)}
+								class:is-dormant={sideTab === null}
+								onpointerdown={(e) => startDrawerDrag(e, 'decision')}
+								onclick={() => toggleSide('decision')}
+								title={st.title ?? `${st.label} — drag to open/close`}
+							>
+								{#if (sideTab ?? lastSideTab) === 'decision' && !(floatingTab === 'redock' && floatingSnapped)}
+									<svg class="ear top" viewBox="0 0 37 22" fill="none" aria-hidden="true">
+										<path d="M 35.5 0 C 35.5 7.2, 31.7 11, 24.5 11 L 11.5 11 C 4.3 11, 0.5 14.8, 0.5 22 L 37 22 L 37 0 Z" fill="var(--tab-bg)" />
+										<path d="M 35.5 0 C 35.5 7.2, 31.7 11, 24.5 11 L 11.5 11 C 4.3 11, 0.5 14.8, 0.5 22" stroke="var(--tab-border)" stroke-width="1" />
+									</svg>
+									<svg class="ear bottom" viewBox="0 0 37 22" fill="none" aria-hidden="true">
+										<path d="M 35.5 0 C 35.5 7.2, 31.7 11, 24.5 11 L 11.5 11 C 4.3 11, 0.5 14.8, 0.5 22 L 37 22 L 37 0 Z" fill="var(--tab-bg)" />
+										<path d="M 35.5 0 C 35.5 7.2, 31.7 11, 24.5 11 L 11.5 11 C 4.3 11, 0.5 14.8, 0.5 22" stroke="var(--tab-border)" stroke-width="1" />
+									</svg>
+								{/if}
+								<CheckSquare size={15} weight={sideTab === 'decision' ? 'fill' : 'regular'} />
+								<span class="v-label">{st.label}</span>
+							</button>
+						{:else if st.id === 'pinboard'}
+							<div
+								class="pb-slot"
+								class:is-collapsed={(pinboardDetached || floatingTab !== null) && !floatingSnapped}
+								class:is-ghost={pinboardDetached || floatingTab !== null}
+								style="--pb-h: {pbSlotH}px;"
+							>
+								<button
+									type="button"
+									class="folder-tab pin-tab"
+									class:active={(sideTab ?? lastSideTab) === 'pinboard' || floatingTab === 'redock'}
+									class:is-dormant={sideTab === null && !(floatingTab === 'redock' && floatingSnapped)}
+									class:is-peeling={detachPeelX < 0}
+									style={detachPeelX < 0 ? `--detach-x: ${detachPeelX}px;` : undefined}
+									bind:this={pinTabEl}
+									onpointerdown={(e) => startDrawerDrag(e, 'pinboard')}
+									onclick={() => toggleSide('pinboard')}
+									title={st.title ?? `${st.label} — drag left past sidebar limit to detach`}
+								>
+									{#if ((sideTab ?? lastSideTab) === 'pinboard' || (floatingTab === 'redock' && floatingSnapped)) && detachPeelX === 0}
+										<svg class="ear top" viewBox="0 0 37 22" fill="none" aria-hidden="true">
+											<path d="M 35.5 0 C 35.5 7.2, 31.7 11, 24.5 11 L 11.5 11 C 4.3 11, 0.5 14.8, 0.5 22 L 37 22 L 37 0 Z" fill="var(--tab-bg)" />
+											<path d="M 35.5 0 C 35.5 7.2, 31.7 11, 24.5 11 L 11.5 11 C 4.3 11, 0.5 14.8, 0.5 22" stroke="var(--tab-border)" stroke-width="1" />
+										</svg>
+										<svg class="ear bottom" viewBox="0 0 37 22" fill="none" aria-hidden="true">
+											<path d="M 35.5 0 C 35.5 7.2, 31.7 11, 24.5 11 L 11.5 11 C 4.3 11, 0.5 14.8, 0.5 22 L 37 22 L 37 0 Z" fill="var(--tab-bg)" />
+											<path d="M 35.5 0 C 35.5 7.2, 31.7 11, 24.5 11 L 11.5 11 C 4.3 11, 0.5 14.8, 0.5 22" stroke="var(--tab-border)" stroke-width="1" />
+										</svg>
+									{/if}
+									<HackClubIcon glyph="pin" size={14} />
+									<span class="v-label">{st.label}</span>
+									{#if pins.length > 0}
+										{#key pins.length}
+											<span class="v-badge num t-num-pop">{pins.length}</span>
+										{/key}
+									{/if}
+								</button>
+							</div>
+						{:else if st.id === 'checks'}
+							<button
+								type="button"
+								class="folder-tab checks-rail-tab"
+								class:active={(sideTab ?? lastSideTab) === 'checks'}
+								class:is-dormant={sideTab === null}
+								onpointerdown={(e) => startDrawerDrag(e, 'checks')}
+								onclick={() => toggleSide('checks')}
+								title={st.title ?? `${st.label} — drag to open/close`}
+							>
+								{#if (sideTab ?? lastSideTab) === 'checks'}
+									<svg class="ear top" viewBox="0 0 37 22" fill="none" aria-hidden="true">
+										<path d="M 35.5 0 C 35.5 7.2, 31.7 11, 24.5 11 L 11.5 11 C 4.3 11, 0.5 14.8, 0.5 22 L 37 22 L 37 0 Z" fill="var(--tab-bg)" />
+										<path d="M 35.5 0 C 35.5 7.2, 31.7 11, 24.5 11 L 11.5 11 C 4.3 11, 0.5 14.8, 0.5 22" stroke="var(--tab-border)" stroke-width="1" />
+									</svg>
+									<svg class="ear bottom" viewBox="0 0 37 22" fill="none" aria-hidden="true">
+										<path d="M 35.5 0 C 35.5 7.2, 31.7 11, 24.5 11 L 11.5 11 C 4.3 11, 0.5 14.8, 0.5 22 L 37 22 L 37 0 Z" fill="var(--tab-bg)" />
+										<path d="M 35.5 0 C 35.5 7.2, 31.7 11, 24.5 11 L 11.5 11 C 4.3 11, 0.5 14.8, 0.5 22" stroke="var(--tab-border)" stroke-width="1" />
+									</svg>
+								{/if}
+								<HackClubIcon glyph="flag" size={14} />
+								<span class="v-label">{st.label}</span>
+							</button>
+						{:else if st.id === 'checklist'}
+							<button
+								type="button"
+								class="folder-tab"
+								class:active={(sideTab ?? lastSideTab) === 'checklist'}
+								class:is-dormant={sideTab === null}
+								onpointerdown={(e) => startDrawerDrag(e, 'checklist')}
+								onclick={() => toggleSide('checklist')}
+								title={st.title ?? `${st.label} — drag to open/close`}
+							>
+								{#if (sideTab ?? lastSideTab) === 'checklist'}
+									<svg class="ear top" viewBox="0 0 37 22" fill="none" aria-hidden="true">
+										<path d="M 35.5 0 C 35.5 7.2, 31.7 11, 24.5 11 L 11.5 11 C 4.3 11, 0.5 14.8, 0.5 22 L 37 22 L 37 0 Z" fill="var(--tab-bg)" />
+										<path d="M 35.5 0 C 35.5 7.2, 31.7 11, 24.5 11 L 11.5 11 C 4.3 11, 0.5 14.8, 0.5 22" stroke="var(--tab-border)" stroke-width="1" />
+									</svg>
+									<svg class="ear bottom" viewBox="0 0 37 22" fill="none" aria-hidden="true">
+										<path d="M 35.5 0 C 35.5 7.2, 31.7 11, 24.5 11 L 11.5 11 C 4.3 11, 0.5 14.8, 0.5 22 L 37 22 L 37 0 Z" fill="var(--tab-bg)" />
+										<path d="M 35.5 0 C 35.5 7.2, 31.7 11, 24.5 11 L 11.5 11 C 4.3 11, 0.5 14.8, 0.5 22" stroke="var(--tab-border)" stroke-width="1" />
+									</svg>
+								{/if}
+								<ListChecks size={15} weight={sideTab === 'checklist' ? 'fill' : 'regular'} />
+								<span class="v-label">{st.label}</span>
+							</button>
+						{:else if st.id === 'reviews'}
+							<button
+								type="button"
+								class="folder-tab"
+								class:active={(sideTab ?? lastSideTab) === 'reviews'}
+								class:is-dormant={sideTab === null}
+								onpointerdown={(e) => startDrawerDrag(e, 'reviews')}
+								onclick={() => toggleSide('reviews')}
+								title={st.title ?? `${st.label} — drag to open/close`}
+							>
+								{#if (sideTab ?? lastSideTab) === 'reviews'}
+									<svg class="ear top" viewBox="0 0 37 22" fill="none" aria-hidden="true">
+										<path d="M 35.5 0 C 35.5 7.2, 31.7 11, 24.5 11 L 11.5 11 C 4.3 11, 0.5 14.8, 0.5 22 L 37 22 L 37 0 Z" fill="var(--tab-bg)" />
+										<path d="M 35.5 0 C 35.5 7.2, 31.7 11, 24.5 11 L 11.5 11 C 4.3 11, 0.5 14.8, 0.5 22" stroke="var(--tab-border)" stroke-width="1" />
+									</svg>
+									<svg class="ear bottom" viewBox="0 0 37 22" fill="none" aria-hidden="true">
+										<path d="M 35.5 0 C 35.5 7.2, 31.7 11, 24.5 11 L 11.5 11 C 4.3 11, 0.5 14.8, 0.5 22 L 37 22 L 37 0 Z" fill="var(--tab-bg)" />
+										<path d="M 35.5 0 C 35.5 7.2, 31.7 11, 24.5 11 L 11.5 11 C 4.3 11, 0.5 14.8, 0.5 22" stroke="var(--tab-border)" stroke-width="1" />
+									</svg>
+								{/if}
+								<ClockCounterClockwise size={15} weight={sideTab === 'reviews' ? 'fill' : 'regular'} />
+								<span class="v-label">{st.label}</span>
+								{#if pastReviews.length > 0}
+									<span class="v-badge num">{pastReviews.length}</span>
+								{/if}
+							</button>
+						{:else}
+							<button
+								type="button"
+								class="folder-tab"
+								class:active={(sideTab ?? lastSideTab) === st.id}
+								class:is-dormant={sideTab === null}
+								onpointerdown={(e) => startDrawerDrag(e, st.id)}
+								onclick={() => toggleSide(st.id)}
+								title={st.title ?? `${st.label} — drag to open/close`}
+							>
+								{#if (sideTab ?? lastSideTab) === st.id}
+									<svg class="ear top" viewBox="0 0 37 22" fill="none" aria-hidden="true">
+										<path d="M 35.5 0 C 35.5 7.2, 31.7 11, 24.5 11 L 11.5 11 C 4.3 11, 0.5 14.8, 0.5 22 L 37 22 L 37 0 Z" fill="var(--tab-bg)" />
+										<path d="M 35.5 0 C 35.5 7.2, 31.7 11, 24.5 11 L 11.5 11 C 4.3 11, 0.5 14.8, 0.5 22" stroke="var(--tab-border)" stroke-width="1" />
+									</svg>
+									<svg class="ear bottom" viewBox="0 0 37 22" fill="none" aria-hidden="true">
+										<path d="M 35.5 0 C 35.5 7.2, 31.7 11, 24.5 11 L 11.5 11 C 4.3 11, 0.5 14.8, 0.5 22 L 37 22 L 37 0 Z" fill="var(--tab-bg)" />
+										<path d="M 35.5 0 C 35.5 7.2, 31.7 11, 24.5 11 L 11.5 11 C 4.3 11, 0.5 14.8, 0.5 22" stroke="var(--tab-border)" stroke-width="1" />
+									</svg>
+								{/if}
+								<FileText size={15} weight={sideTab === st.id ? 'fill' : 'regular'} />
+								<span class="v-label">{st.label}</span>
+							</button>
 						{/if}
-						<CheckSquare size={15} weight={sideTab === 'decision' ? 'fill' : 'regular'} />
-						<span class="v-label">Decision</span>
-					</button>
+					{/each}
 
-					<div
-						class="pb-slot"
-						class:is-collapsed={(pinboardDetached || floatingTab !== null) && !floatingSnapped}
-						class:is-ghost={pinboardDetached || floatingTab !== null}
-						style="--pb-h: {pbSlotH}px;"
-					>
-						<button
-							type="button"
-							class="folder-tab pin-tab"
-							class:active={(sideTab ?? lastSideTab) === 'pinboard' || floatingTab === 'redock'}
-							class:is-dormant={sideTab === null && !(floatingTab === 'redock' && floatingSnapped)}
-							class:is-peeling={detachPeelX < 0}
-							style={detachPeelX < 0 ? `--detach-x: ${detachPeelX}px;` : undefined}
-							bind:this={pinTabEl}
-							onpointerdown={(e) => startDrawerDrag(e, 'pinboard')}
-							onclick={() => toggleSide('pinboard')}
-							title="Pinboard (P) — drag left past sidebar limit to detach"
-						>
-							{#if ((sideTab ?? lastSideTab) === 'pinboard' || (floatingTab === 'redock' && floatingSnapped)) && detachPeelX === 0}
-								<svg class="ear top" viewBox="0 0 37 22" fill="none" aria-hidden="true">
-									<path d="M 35.5 0 C 35.5 7.2, 31.7 11, 24.5 11 L 11.5 11 C 4.3 11, 0.5 14.8, 0.5 22 L 37 22 L 37 0 Z" fill="var(--tab-bg)" />
-									<path d="M 35.5 0 C 35.5 7.2, 31.7 11, 24.5 11 L 11.5 11 C 4.3 11, 0.5 14.8, 0.5 22" stroke="var(--tab-border)" stroke-width="1" />
-								</svg>
-								<svg class="ear bottom" viewBox="0 0 37 22" fill="none" aria-hidden="true">
-									<path d="M 35.5 0 C 35.5 7.2, 31.7 11, 24.5 11 L 11.5 11 C 4.3 11, 0.5 14.8, 0.5 22 L 37 22 L 37 0 Z" fill="var(--tab-bg)" />
-									<path d="M 35.5 0 C 35.5 7.2, 31.7 11, 24.5 11 L 11.5 11 C 4.3 11, 0.5 14.8, 0.5 22" stroke="var(--tab-border)" stroke-width="1" />
-								</svg>
-							{/if}
-							<HackClubIcon glyph="pin" size={14} />
-							<span class="v-label">Pinboard</span>
-							{#if pins.length > 0}
-								{#key pins.length}
-									<span class="v-badge num t-num-pop">{pins.length}</span>
-								{/key}
-							{/if}
-						</button>
-					</div>
+					{#if bottomSidebarTabs.length > 0}
+						<div class="rail-spacer" aria-hidden="true"></div>
+					{/if}
 
-					<button
-						type="button"
-						class="folder-tab checks-rail-tab"
-						class:active={(sideTab ?? lastSideTab) === 'checks'}
-						class:is-dormant={sideTab === null}
-						onpointerdown={(e) => startDrawerDrag(e, 'checks')}
-						onclick={() => toggleSide('checks')}
-						title="Checks & Flags (F) — drag to open/close"
-					>
-						{#if (sideTab ?? lastSideTab) === 'checks'}
-							<svg class="ear top" viewBox="0 0 37 22" fill="none" aria-hidden="true">
-								<path d="M 35.5 0 C 35.5 7.2, 31.7 11, 24.5 11 L 11.5 11 C 4.3 11, 0.5 14.8, 0.5 22 L 37 22 L 37 0 Z" fill="var(--tab-bg)" />
-								<path d="M 35.5 0 C 35.5 7.2, 31.7 11, 24.5 11 L 11.5 11 C 4.3 11, 0.5 14.8, 0.5 22" stroke="var(--tab-border)" stroke-width="1" />
-							</svg>
-							<svg class="ear bottom" viewBox="0 0 37 22" fill="none" aria-hidden="true">
-								<path d="M 35.5 0 C 35.5 7.2, 31.7 11, 24.5 11 L 11.5 11 C 4.3 11, 0.5 14.8, 0.5 22 L 37 22 L 37 0 Z" fill="var(--tab-bg)" />
-								<path d="M 35.5 0 C 35.5 7.2, 31.7 11, 24.5 11 L 11.5 11 C 4.3 11, 0.5 14.8, 0.5 22" stroke="var(--tab-border)" stroke-width="1" />
-							</svg>
+					{#each bottomSidebarTabs as st (st.id)}
+						{#if st.id === 'checklist'}
+							<button
+								type="button"
+								class="folder-tab"
+								class:active={(sideTab ?? lastSideTab) === 'checklist'}
+								class:is-dormant={sideTab === null}
+								onpointerdown={(e) => startDrawerDrag(e, 'checklist')}
+								onclick={() => toggleSide('checklist')}
+								title={st.title ?? `${st.label} — drag to open/close`}
+							>
+								{#if (sideTab ?? lastSideTab) === 'checklist'}
+									<svg class="ear top" viewBox="0 0 37 22" fill="none" aria-hidden="true">
+										<path d="M 35.5 0 C 35.5 7.2, 31.7 11, 24.5 11 L 11.5 11 C 4.3 11, 0.5 14.8, 0.5 22 L 37 22 L 37 0 Z" fill="var(--tab-bg)" />
+										<path d="M 35.5 0 C 35.5 7.2, 31.7 11, 24.5 11 L 11.5 11 C 4.3 11, 0.5 14.8, 0.5 22" stroke="var(--tab-border)" stroke-width="1" />
+									</svg>
+									<svg class="ear bottom" viewBox="0 0 37 22" fill="none" aria-hidden="true">
+										<path d="M 35.5 0 C 35.5 7.2, 31.7 11, 24.5 11 L 11.5 11 C 4.3 11, 0.5 14.8, 0.5 22 L 37 22 L 37 0 Z" fill="var(--tab-bg)" />
+										<path d="M 35.5 0 C 35.5 7.2, 31.7 11, 24.5 11 L 11.5 11 C 4.3 11, 0.5 14.8, 0.5 22" stroke="var(--tab-border)" stroke-width="1" />
+									</svg>
+								{/if}
+								<ListChecks size={15} weight={sideTab === 'checklist' ? 'fill' : 'regular'} />
+								<span class="v-label">{st.label}</span>
+							</button>
+						{:else if st.id === 'reviews'}
+							<button
+								type="button"
+								class="folder-tab"
+								class:active={(sideTab ?? lastSideTab) === 'reviews'}
+								class:is-dormant={sideTab === null}
+								onpointerdown={(e) => startDrawerDrag(e, 'reviews')}
+								onclick={() => toggleSide('reviews')}
+								title={st.title ?? `${st.label} — drag to open/close`}
+							>
+								{#if (sideTab ?? lastSideTab) === 'reviews'}
+									<svg class="ear top" viewBox="0 0 37 22" fill="none" aria-hidden="true">
+										<path d="M 35.5 0 C 35.5 7.2, 31.7 11, 24.5 11 L 11.5 11 C 4.3 11, 0.5 14.8, 0.5 22 L 37 22 L 37 0 Z" fill="var(--tab-bg)" />
+										<path d="M 35.5 0 C 35.5 7.2, 31.7 11, 24.5 11 L 11.5 11 C 4.3 11, 0.5 14.8, 0.5 22" stroke="var(--tab-border)" stroke-width="1" />
+									</svg>
+									<svg class="ear bottom" viewBox="0 0 37 22" fill="none" aria-hidden="true">
+										<path d="M 35.5 0 C 35.5 7.2, 31.7 11, 24.5 11 L 11.5 11 C 4.3 11, 0.5 14.8, 0.5 22 L 37 22 L 37 0 Z" fill="var(--tab-bg)" />
+										<path d="M 35.5 0 C 35.5 7.2, 31.7 11, 24.5 11 L 11.5 11 C 4.3 11, 0.5 14.8, 0.5 22" stroke="var(--tab-border)" stroke-width="1" />
+									</svg>
+								{/if}
+								<ClockCounterClockwise size={15} weight={sideTab === 'reviews' ? 'fill' : 'regular'} />
+								<span class="v-label">{st.label}</span>
+								{#if pastReviews.length > 0}
+									<span class="v-badge num">{pastReviews.length}</span>
+								{/if}
+							</button>
+						{:else}
+							<button
+								type="button"
+								class="folder-tab"
+								class:active={(sideTab ?? lastSideTab) === st.id}
+								class:is-dormant={sideTab === null}
+								onpointerdown={(e) => startDrawerDrag(e, st.id)}
+								onclick={() => toggleSide(st.id)}
+								title={st.title ?? `${st.label} — drag to open/close`}
+							>
+								{#if (sideTab ?? lastSideTab) === st.id}
+									<svg class="ear top" viewBox="0 0 37 22" fill="none" aria-hidden="true">
+										<path d="M 35.5 0 C 35.5 7.2, 31.7 11, 24.5 11 L 11.5 11 C 4.3 11, 0.5 14.8, 0.5 22 L 37 22 L 37 0 Z" fill="var(--tab-bg)" />
+										<path d="M 35.5 0 C 35.5 7.2, 31.7 11, 24.5 11 L 11.5 11 C 4.3 11, 0.5 14.8, 0.5 22" stroke="var(--tab-border)" stroke-width="1" />
+									</svg>
+									<svg class="ear bottom" viewBox="0 0 37 22" fill="none" aria-hidden="true">
+										<path d="M 35.5 0 C 35.5 7.2, 31.7 11, 24.5 11 L 11.5 11 C 4.3 11, 0.5 14.8, 0.5 22 L 37 22 L 37 0 Z" fill="var(--tab-bg)" />
+										<path d="M 35.5 0 C 35.5 7.2, 31.7 11, 24.5 11 L 11.5 11 C 4.3 11, 0.5 14.8, 0.5 22" stroke="var(--tab-border)" stroke-width="1" />
+									</svg>
+								{/if}
+								<FileText size={15} weight={sideTab === st.id ? 'fill' : 'regular'} />
+								<span class="v-label">{st.label}</span>
+							</button>
 						{/if}
-						<HackClubIcon glyph="flag" size={14} />
-						<span class="v-label">Checks</span>
-					</button>
-
-					<div class="rail-spacer" aria-hidden="true"></div>
-
-					<button
-						type="button"
-						class="folder-tab"
-						class:active={(sideTab ?? lastSideTab) === 'checklist'}
-						class:is-dormant={sideTab === null}
-						onpointerdown={(e) => startDrawerDrag(e, 'checklist')}
-						onclick={() => toggleSide('checklist')}
-						title="Checklist (C) — drag to open/close"
-					>
-						{#if (sideTab ?? lastSideTab) === 'checklist'}
-							<svg class="ear top" viewBox="0 0 37 22" fill="none" aria-hidden="true">
-								<path d="M 35.5 0 C 35.5 7.2, 31.7 11, 24.5 11 L 11.5 11 C 4.3 11, 0.5 14.8, 0.5 22 L 37 22 L 37 0 Z" fill="var(--tab-bg)" />
-								<path d="M 35.5 0 C 35.5 7.2, 31.7 11, 24.5 11 L 11.5 11 C 4.3 11, 0.5 14.8, 0.5 22" stroke="var(--tab-border)" stroke-width="1" />
-							</svg>
-							<svg class="ear bottom" viewBox="0 0 37 22" fill="none" aria-hidden="true">
-								<path d="M 35.5 0 C 35.5 7.2, 31.7 11, 24.5 11 L 11.5 11 C 4.3 11, 0.5 14.8, 0.5 22 L 37 22 L 37 0 Z" fill="var(--tab-bg)" />
-								<path d="M 35.5 0 C 35.5 7.2, 31.7 11, 24.5 11 L 11.5 11 C 4.3 11, 0.5 14.8, 0.5 22" stroke="var(--tab-border)" stroke-width="1" />
-							</svg>
-						{/if}
-						<ListChecks size={15} weight={sideTab === 'checklist' ? 'fill' : 'regular'} />
-						<span class="v-label">Checklist</span>
-					</button>
-
-					<button
-						type="button"
-						class="folder-tab"
-						class:active={(sideTab ?? lastSideTab) === 'reviews'}
-						class:is-dormant={sideTab === null}
-						onpointerdown={(e) => startDrawerDrag(e, 'reviews')}
-						onclick={() => toggleSide('reviews')}
-						title="Past Reviews (H) — drag to open/close"
-					>
-						{#if (sideTab ?? lastSideTab) === 'reviews'}
-							<svg class="ear top" viewBox="0 0 37 22" fill="none" aria-hidden="true">
-								<path d="M 35.5 0 C 35.5 7.2, 31.7 11, 24.5 11 L 11.5 11 C 4.3 11, 0.5 14.8, 0.5 22 L 37 22 L 37 0 Z" fill="var(--tab-bg)" />
-								<path d="M 35.5 0 C 35.5 7.2, 31.7 11, 24.5 11 L 11.5 11 C 4.3 11, 0.5 14.8, 0.5 22" stroke="var(--tab-border)" stroke-width="1" />
-							</svg>
-							<svg class="ear bottom" viewBox="0 0 37 22" fill="none" aria-hidden="true">
-								<path d="M 35.5 0 C 35.5 7.2, 31.7 11, 24.5 11 L 11.5 11 C 4.3 11, 0.5 14.8, 0.5 22 L 37 22 L 37 0 Z" fill="var(--tab-bg)" />
-								<path d="M 35.5 0 C 35.5 7.2, 31.7 11, 24.5 11 L 11.5 11 C 4.3 11, 0.5 14.8, 0.5 22" stroke="var(--tab-border)" stroke-width="1" />
-							</svg>
-						{/if}
-						<ClockCounterClockwise size={15} weight={sideTab === 'reviews' ? 'fill' : 'regular'} />
-						<span class="v-label">Reviews</span>
-						{#if pastReviews.length > 0}
-							<span class="v-badge num">{pastReviews.length}</span>
-						{/if}
-					</button>
+					{/each}
 				</nav>
 
 				{#if ship}
@@ -3268,25 +4156,28 @@
 						>
 							{#key sideTab ?? lastSideTab}
 								<div class="drawer-title side-swap {sideDir === 'down' ? 'from-below' : 'from-above'}">
-									{#if sideTab === 'pinboard'}
+									{#if sideTab === 'pinboard' && !isLockedView}
 										<HackClubIcon glyph="pin" size={14} />
-										<span>Pinboard</span>
+										<span>{activeSideTabMeta?.headerTitle ?? activeSideTabMeta?.label ?? 'Pinboard'}</span>
 										<span class="head-count num">{pins.length}</span>
 									{:else if sideTab === 'checklist'}
 										<ListChecks size={15} weight="duotone" />
-										<span>Checklist</span>
+										<span>{activeSideTabMeta?.headerTitle ?? activeSideTabMeta?.label ?? 'Checklist'}</span>
 										<span class="head-count num">{checkedCount}/{rubric.length}</span>
 									{:else if sideTab === 'checks'}
 										<HackClubIcon glyph="flag" size={14} />
-										<span>Checks &amp; Flags</span>
+										<span>{activeSideTabMeta?.headerTitle ?? activeSideTabMeta?.label ?? 'Checks & Flags'}</span>
 										<span class="head-count num">{liveChecksCount + flags.length}</span>
 									{:else if sideTab === 'reviews'}
 										<ClockCounterClockwise size={15} weight="duotone" />
-										<span>Past Reviews</span>
+										<span>{activeSideTabMeta?.headerTitle ?? activeSideTabMeta?.label ?? 'Past Reviews'}</span>
 										<span class="head-count num">{pastReviews.length}</span>
-									{:else}
+									{:else if sideTab === 'decision' || sideTab === null}
 										<CheckSquare size={15} weight="duotone" />
-										<span>Decision</span>
+										<span>{activeSideTabMeta?.headerTitle ?? activeSideTabMeta?.label ?? 'Decision'}</span>
+									{:else}
+										<FileText size={15} weight="duotone" />
+										<span>{activeSideTabMeta?.headerTitle ?? activeSideTabMeta?.label ?? sideTab}</span>
 									{/if}
 								</div>
 							{/key}
@@ -3306,11 +4197,12 @@
 									class:decision-swap={(sideTab ?? lastSideTab) === 'decision'}
 									class:pinboard-swap={(sideTab ?? lastSideTab) === 'pinboard'}
 								>
-									{#if sideTab === 'pinboard'}
+									{#if sideTab === 'pinboard' && !isLockedView}
 								<PinBoard
 									{pins}
 									textureUrl={pinboardTextureUrl}
 									{editingPinId}
+									enterBehavior={pinboardEnter}
 									onRemove={removePin}
 									onUpdateNote={updatePinNote}
 									onEndEdit={() => (editingPinId = null)}
@@ -3371,6 +4263,7 @@
 															type="button"
 															class="chk t-press"
 															class:checked={Boolean(checks[item.id])}
+															disabled={isLockedView}
 															onclick={() => toggleCheck(item)}
 														>
 															<span class="box">
@@ -3450,15 +4343,17 @@
 													<span class="head-count num">{flags.length}</span>
 												{/if}
 											</span>
-											<button type="button" class="text-btn t-press icon-inline" onclick={() => (flagOpen = !flagOpen)}>
-												{#if flagOpen}Cancel{:else}<Plus size={11} weight="bold" /> Flag{/if}
-											</button>
+											{#if !isLockedView}
+												<button type="button" class="text-btn t-press icon-inline" onclick={() => (flagOpen = !flagOpen)}>
+													{#if flagOpen}Cancel{:else}<Plus size={11} weight="bold" /> Flag{/if}
+												</button>
+											{/if}
 										</header>
 										<div class="inner list-inner">
-											{#if flags.length === 0 && !flagOpen}
+											{#if flags.length === 0 && (isLockedView || !flagOpen)}
 												<div class="empty-pad tight">No flags raised.</div>
 											{/if}
-											{#if flagOpen}
+											{#if !isLockedView && flagOpen}
 												<div class="flag-form t-pop">
 													<select bind:value={flagKind}>
 														<option value="possible_double_dip">Possible double-dip</option>
@@ -3483,6 +4378,11 @@
 									reviews={pastReviews}
 									onSelect={(r) => (selectedPastReview = r)}
 								/>
+							{:else if sideTab !== null && sideTab !== 'decision' && activeSideTabMeta?.component}
+								{@const CustomSide = activeSideTabMeta.component}
+								<CustomSide {ship} {activeId} {pastReviews} {rubric} {preChecks} {flags} {pins} />
+							{:else if sideTab !== null && sideTab !== 'decision' && customSideContent}
+								{@render customSideContent(sideTab, ship)}
 							{:else}
 								<div
 									class="rail-inner decision-rail"
@@ -3518,6 +4418,8 @@
 												hours={ship.hours}
 												approvedHours={approvedNum}
 												compact={timeCompact}
+												{trackerColors}
+												{enabledTrackers}
 											/>
 										</div>
 									</section>
@@ -3527,8 +4429,18 @@
 										<header class="tray-head">
 											<span class="sec-title icon-inline">
 												<CheckCircle size={14} weight="duotone" />
-												<span>Your Decision</span>
+												<span>{readonly ? 'Final Decision' : completedMode ? 'Edit Decision' : secondPassMode ? 'Final Sign-off' : 'Your Decision'}</span>
 											</span>
+											{#if (readonly || completedMode) && readonlyStatus}
+												<span
+													class="badge"
+													class:ok={/approve/i.test(readonlyStatus)}
+													class:warn={/return|pending/i.test(readonlyStatus)}
+													class:danger={/reject/i.test(readonlyStatus)}
+												>
+													{readonlyStatus}
+												</span>
+											{/if}
 										</header>
 										<div class="inner decision-card" class:has-top-overflow={fieldsOverflowTop}>
 											<div
@@ -3536,23 +4448,26 @@
 												bind:this={decisionFieldsEl}
 												onscroll={updateFieldsOverflow}
 											>
+												{#if secondPassMode}
+													<p class="sp-prefill-hint">Prefilled from 1st pass — editing is optional</p>
+												{/if}
 												<label class="field-lbl icon-inline" for="urtk-maker-note">
 													<ChatText size={13} weight="regular" />
 													<span>Note to maker</span>
 												</label>
-												<textarea id="urtk-maker-note" class="ta-grow ta-primary" use:manualResizeLock bind:value={makerFeedback} placeholder="Friendly feedback sent to the maker…"></textarea>
+												<textarea id="urtk-maker-note" class="ta-grow ta-primary" use:manualResizeLock bind:value={makerFeedback} disabled={isLockedView} placeholder={isLockedView ? 'No note recorded.' : 'Friendly feedback sent to the maker…'}></textarea>
 
 												<label class="field-lbl icon-inline" for="urtk-justification">
 													<FileText size={13} weight="regular" />
 													<span>Justification</span>
 												</label>
-												<textarea id="urtk-justification" class="ta-grow" use:manualResizeLock bind:value={internalJustification} placeholder="Why are you approving, returning, or rejecting?"></textarea>
+												<textarea id="urtk-justification" class="ta-grow" use:manualResizeLock bind:value={internalJustification} disabled={isLockedView} placeholder={isLockedView ? 'No justification recorded.' : 'Why are you approving, returning, or rejecting?'}></textarea>
 
 												<label class="field-lbl icon-inline" for="urtk-tech-features">
 													<Cpu size={13} weight="regular" />
 													<span>Technical features</span>
 												</label>
-												<textarea id="urtk-tech-features" class="ta-grow" use:manualResizeLock bind:value={technicalFeatures} placeholder="Key technical details or notable work…"></textarea>
+												<textarea id="urtk-tech-features" class="ta-grow" use:manualResizeLock bind:value={technicalFeatures} disabled={isLockedView} placeholder={isLockedView ? 'None recorded.' : 'Key technical details or notable work…'}></textarea>
 
 												{#if hoursDeflated > 0}
 													<div class="cut-box t-pop">
@@ -3560,11 +4475,17 @@
 															<Warning size={13} weight="duotone" />
 															<span>Deflation justification (−{formatHours(hoursDeflated)})</span>
 														</span>
-														<textarea rows="2" bind:value={deflationNote} placeholder="Why are these hours deflated?"></textarea>
+														<textarea
+															class="ta-grow cut-ta"
+															use:manualResizeLock
+															bind:value={deflationNote}
+															disabled={isLockedView}
+															placeholder={isLockedView ? 'No deflation note recorded.' : 'Why are these hours deflated?'}
+														></textarea>
 													</div>
 												{/if}
 
-												{#if reviewerRole !== 'first_pass'}
+												{#if !isLockedView && !secondPassMode && reviewerRole !== 'first_pass'}
 													<label class="hold-row">
 														<input type="checkbox" bind:checked={holdForSecondPass} />
 														Hold for second pass
@@ -3572,84 +4493,120 @@
 												{/if}
 											</div>
 
-											<div class="decision-inner decision-footer" class:has-overflow={fieldsOverflowBottom}>
-												<div class="hrs-row">
-													<span class="icon-inline">
-														<MinusCircle size={14} weight="regular" />
-														<span>Deflate hours</span>
-													</span>
-													{#if editingDeflatePill}
-														<div class="je-hours-pill editing num" class:cut={hoursDeflated > 0}>
-															<Clock size={12} weight="regular" />
-															<input
-																class="je-inline-input"
-																type="text"
-																inputmode="decimal"
-																aria-label="Deflate hours"
-																placeholder="00h 00m"
-																bind:value={deflatePillInput}
-																use:focusAndSelect
-																onblur={applyDeflatePill}
-																onkeydown={(e) => {
-																	if (e.key === 'Enter') {
-																		e.preventDefault();
-																		applyDeflatePill();
-																	} else if (e.key === 'Escape') {
-																		e.preventDefault();
-																		editingDeflatePill = false;
-																	}
-																}}
-															/>
+											{#if !isLockedView}
+												<div class="decision-inner decision-footer" class:has-overflow={fieldsOverflowBottom}>
+													<div class="hrs-row">
+														<span class="icon-inline">
+															<MinusCircle size={14} weight="regular" />
+															<span>Deflate hours</span>
+														</span>
+														{#if editingDeflatePill}
+															<div class="je-hours-pill editing num" class:cut={hoursDeflated > 0}>
+																<Clock size={12} weight="regular" />
+																<input
+																	class="je-inline-input"
+																	type="text"
+																	inputmode="decimal"
+																	aria-label="Deflate hours"
+																	placeholder="00h 00m"
+																	bind:value={deflatePillInput}
+																	use:focusAndSelect
+																	onblur={applyDeflatePill}
+																	onkeydown={(e) => {
+																		if (e.key === 'Enter') {
+																			e.preventDefault();
+																			applyDeflatePill();
+																		} else if (e.key === 'Escape') {
+																			e.preventDefault();
+																			editingDeflatePill = false;
+																		}
+																	}}
+																/>
+															</div>
+														{:else}
+															<button
+																type="button"
+																class="je-hours-pill num"
+																class:cut={hoursDeflated > 0}
+																onclick={openDeflatePill}
+																title="Click to deflate hours (e.g. 1h 30m or 1.5)"
+															>
+																<Clock size={12} weight="regular" />
+																<span>{formatHoursPadded(hoursDeflated)}</span>
+															</button>
+														{/if}
+													</div>
+													<div class="action-stack">
+														<div class="action-row" class:is-three={secondPassMode && Boolean(onReturnToFirstPass)}>
+															<button
+																type="button"
+																class="btn-approve t-press kbd-tip"
+																data-kbd={approveHint}
+																aria-keyshortcuts={shortcuts?.decision_approve ?? 'Mod+Alt+Enter'}
+																disabled={submitting}
+																onclick={() => requestDecision('approved')}
+															>
+																<Check size={14} weight="bold" />
+																<span>{submitting ? 'Saving…' : 'Approve'}</span>
+															</button>
+															<button
+																type="button"
+																class="btn-return t-press kbd-tip"
+																data-kbd={returnHint}
+																aria-keyshortcuts={shortcuts?.decision_return ?? 'Mod+Alt+Backspace'}
+																disabled={submitting}
+																onclick={() => requestDecision('changes_requested')}
+															>
+																<ArrowUUpLeft size={14} weight="bold" />
+																<span>Return</span>
+															</button>
+															{#if secondPassMode && onReturnToFirstPass}
+																<button
+																	type="button"
+																	class="btn-send-back t-press kbd-tip kbd-tip-right"
+																	data-kbd={sendBackHint}
+																	aria-keyshortcuts={shortcuts?.decision_return_first_pass ?? 'Mod+Alt+Shift+Backspace'}
+																	disabled={submitting || returningToFirstPass}
+																	aria-label="Return to 1st pass queue"
+																	onclick={requestReturnToFirstPass}
+																>
+																	<ArrowUUpLeft size={14} weight="bold" />
+																	<span>{returningToFirstPass ? 'Sending…' : '1st pass'}</span>
+																</button>
+															{/if}
 														</div>
-													{:else}
-														<button
-															type="button"
-															class="je-hours-pill num"
-															class:cut={hoursDeflated > 0}
-															onclick={openDeflatePill}
-															title="Click to deflate hours (e.g. 1h 30m or 1.5)"
+														<div
+															class="kbd-tip-wrap kbd-tip"
+															data-kbd={rejectHint}
 														>
-															<Clock size={12} weight="regular" />
-															<span>{formatHoursPadded(hoursDeflated)}</span>
-														</button>
-													{/if}
-												</div>
-												<div class="action-stack">
-													<div class="action-row">
-														<button type="button" class="btn-approve t-press" disabled={submitting} onclick={() => requestDecision('approved')}>
-															<Check size={14} weight="bold" />
-															<span>{submitting ? 'Saving…' : 'Approve'}</span>
-														</button>
-														<button type="button" class="btn-return t-press" disabled={submitting} onclick={() => requestDecision('changes_requested')}>
-															<ArrowUUpLeft size={14} weight="bold" />
-															<span>Return</span>
-														</button>
-													</div>
-													<div
-														class="reject-slider"
-														class:dragging={rejectDragging}
-														class:armed={rejectProgress > 0.5}
-														class:disabled={submitting}
-														bind:this={rejectTrackEl}
-														style="--rp: {rejectProgress};"
-														role="group"
-														aria-label="Slide to reject"
-													>
-														<div class="reject-fill" aria-hidden="true"></div>
-														<span class="reject-label slide-txt" aria-hidden="true">Slide to reject</span>
-														<span class="reject-label release-txt" aria-hidden="true">Release to reject</span>
-														<button
-															type="button"
-															class="reject-knob"
-															disabled={submitting}
-															aria-label="Drag right to reject"
-															onpointerdown={startRejectDrag}
-														>
-															<CaretRight size={15} weight="bold" />
-														</button>
+															<div
+																class="reject-slider"
+																class:dragging={rejectDragging}
+																class:armed={rejectProgress > 0.5}
+																class:disabled={submitting}
+																bind:this={rejectTrackEl}
+																style="--rp: {rejectProgress};"
+																role="group"
+																aria-label="Slide to reject"
+																aria-keyshortcuts={shortcuts?.decision_reject ?? 'Mod+Alt+R'}
+															>
+																<div class="reject-fill" aria-hidden="true"></div>
+																<span class="reject-label slide-txt" aria-hidden="true">Slide to reject</span>
+																<span class="reject-label release-txt" aria-hidden="true">Release to reject</span>
+																<button
+																	type="button"
+																	class="reject-knob"
+																	disabled={submitting}
+																	aria-label="Drag right to reject"
+																	onpointerdown={startRejectDrag}
+																>
+																	<CaretRight size={15} weight="bold" />
+																</button>
+															</div>
+														</div>
 													</div>
 												</div>
-											</div>
+											{/if}
 										</div>
 									</section>
 								</div>
@@ -3664,7 +4621,7 @@
 	</div>
 </div>
 
-{#if selText}
+{#if selText && !isLockedView && !completedMode}
 	<div class="sel-popover t-pop" style="left: {selX}px; top: {selY}px;">
 		<button type="button" class="t-press icon-inline" onclick={addPinFromSelection}>
 			<HackClubIcon glyph="pin" size={13} />
@@ -3806,7 +4763,84 @@
 	</div>
 {/if}
 
-{#if lockLost && ship}
+{#if pendingReturnFirstPass && ship}
+	<!-- svelte-ignore a11y_no_static_element_interactions -->
+	<!-- svelte-ignore a11y_click_events_have_key_events -->
+	<div class="confirm-backdrop" onclick={cancelReturnToFirstPass}>
+		<div
+			class="confirm-modal t-modal"
+			role="dialog"
+			tabindex="-1"
+			aria-modal="true"
+			aria-labelledby="urtk-return-sp-title"
+			onclick={(e) => e.stopPropagation()}
+		>
+			<div class="confirm-icon info">
+				<ArrowUUpLeft size={20} weight="bold" />
+			</div>
+
+			<h2 id="urtk-return-sp-title" class="confirm-title">
+				Return {ship.projectName} to 1st pass?
+			</h2>
+
+			<p class="confirm-desc">
+				This moves the submission by <strong>{ship.makerName}</strong> out of the 2nd-pass queue and back to the 1st-pass queue for re-review.
+			</p>
+
+			<div class="confirm-actions">
+				<button type="button" class="confirm-cancel t-press" onclick={cancelReturnToFirstPass}>
+					Cancel <kbd>Esc</kbd>
+				</button>
+				<button
+					type="button"
+					class="confirm-go info t-press"
+					disabled={returningToFirstPass}
+					onclick={confirmReturnToFirstPass}
+				>
+					{returningToFirstPass ? 'Sending…' : 'Confirm'} <kbd>↵</kbd>
+				</button>
+			</div>
+		</div>
+	</div>
+{/if}
+
+{#if selfReviewBlocked && !completedMode}
+	<div class="confirm-backdrop" role="presentation">
+		<div
+			class="confirm-modal t-modal"
+			role="alertdialog"
+			aria-modal="true"
+			aria-labelledby="urtk-self-review-title"
+		>
+			<div class="confirm-icon warn" aria-hidden="true">
+				<LockSimple size={20} weight="duotone" />
+			</div>
+
+			<h2 id="urtk-self-review-title" class="confirm-title">
+				{selfReviewMessage}
+			</h2>
+
+			<p class="confirm-desc">
+				Prevent self-review is enabled in program config — please skip this submission and pick another project from the queue
+			</p>
+
+			<div class="confirm-actions">
+				<a class="confirm-cancel t-press" href="/queue" style="text-decoration: none;">
+					Back to Queue
+				</a>
+				<button
+					type="button"
+					class="confirm-go warn t-press"
+					onclick={skipSelfReviewShip}
+				>
+					Skip to next ship
+				</button>
+			</div>
+		</div>
+	</div>
+{/if}
+
+{#if lockLost && ship && !selfReviewBlocked}
 	<div class="confirm-backdrop" role="presentation">
 		<div
 			class="confirm-modal t-modal"
@@ -4027,24 +5061,27 @@
 
 			<div class="lapse-list">
 				{#each lm.lapseLinks ?? [] as link, i (link.url)}
-					<a
-						class="lapse-item"
-						href={link.url}
-						target="_blank"
-						rel="noreferrer"
-						onclick={() => (lapseModalEntry = null)}
-					>
-						<span class="lapse-item-ico" aria-hidden="true">
-							<PlayCircle size={16} weight="regular" />
-						</span>
-						<span class="lapse-item-copy">
-							<span class="lapse-item-lbl">{link.label || `Timelapse #${i + 1}`}</span>
-							<span class="lapse-item-url">{link.url}</span>
-						</span>
-						<span class="lapse-item-ext" aria-hidden="true">
-							<ArrowSquareOut size={14} weight="regular" />
-						</span>
-					</a>
+					{@const safeLinkUrl = safeHref(link.url)}
+					{#if safeLinkUrl}
+						<a
+							class="lapse-item"
+							href={safeLinkUrl}
+							target="_blank"
+							rel="noreferrer"
+							onclick={() => (lapseModalEntry = null)}
+						>
+							<span class="lapse-item-ico" aria-hidden="true">
+								<PlayCircle size={16} weight="regular" />
+							</span>
+							<span class="lapse-item-copy">
+								<span class="lapse-item-lbl">{link.label || `Timelapse #${i + 1}`}</span>
+								<span class="lapse-item-url">{link.url}</span>
+							</span>
+							<span class="lapse-item-ext" aria-hidden="true">
+								<ArrowSquareOut size={14} weight="regular" />
+							</span>
+						</a>
+					{/if}
 				{/each}
 			</div>
 		</div>
@@ -4052,6 +5089,8 @@
 {/if}
 
 {#if coverModalOpen && coverModalUrl && ship}
+	{@const safeCoverModalUrl = safeHref(coverModalUrl)}
+	{#if safeCoverModalUrl}
 	<!-- svelte-ignore a11y_no_static_element_interactions -->
 	<!-- svelte-ignore a11y_click_events_have_key_events -->
 	<div class="lightbox-backdrop" onclick={closeCoverModal}>
@@ -4082,7 +5121,7 @@
 			onclick={(e) => e.stopPropagation()}
 		>
 			<img
-				src={coverModalUrl}
+				src={safeCoverModalUrl}
 				alt={coverModalAlt || `${ship.projectName} preview`}
 				draggable="false"
 				style="transform: translate({coverPanX}px, {coverPanY}px) scale({coverZoom});"
@@ -4113,6 +5152,7 @@
 			</button>
 		</div>
 	</div>
+	{/if}
 {/if}
 
 {#if toast}
@@ -4139,7 +5179,7 @@
 		border-bottom: 0;
 		background: var(--color-surface);
 		gap: 12px;
-		z-index: 10;
+		z-index: 80;
 	}
 	.ab-left,
 	.ab-right {
@@ -4460,6 +5500,26 @@
 		pointer-events: none;
 		visibility: hidden;
 	}
+	.main-col::after {
+		content: '';
+		position: absolute;
+		left: 0;
+		right: 0;
+		bottom: 0;
+		height: 76px;
+		pointer-events: none;
+		z-index: 15;
+		backdrop-filter: blur(7px);
+		-webkit-backdrop-filter: blur(7px);
+		background: linear-gradient(
+			to top,
+			color-mix(in srgb, var(--color-bg) 82%, transparent) 0%,
+			color-mix(in srgb, var(--color-bg) 34%, transparent) 52%,
+			transparent 100%
+		);
+		mask-image: linear-gradient(to top, #000 0%, #000 28%, transparent 100%);
+		-webkit-mask-image: linear-gradient(to top, #000 0%, #000 28%, transparent 100%);
+	}
 	.workbench.drawer-open .main-col {
 		margin-right: 372px;
 	}
@@ -4721,38 +5781,32 @@
 		flex-shrink: 0;
 	}
 
-	/* Directional vertical blur-assisted swap when switching sidebar folder tabs */
+	/* Crisp directional vertical swap when switching sidebar folder tabs */
 	@keyframes side-in-below {
 		from {
 			opacity: 0;
-			transform: translateY(10px);
-			filter: blur(2px);
+			transform: translateY(8px);
 		}
 		to {
 			opacity: 1;
 			transform: translateY(0);
-			filter: blur(0);
 		}
 	}
 	@keyframes side-in-above {
 		from {
 			opacity: 0;
-			transform: translateY(-10px);
-			filter: blur(2px);
+			transform: translateY(-8px);
 		}
 		to {
 			opacity: 1;
 			transform: translateY(0);
-			filter: blur(0);
 		}
 	}
 	.side-swap.from-below {
-		animation: side-in-below 240ms var(--ease-smooth) both;
-		will-change: transform, opacity, filter;
+		animation: side-in-below 200ms var(--ease-smooth) backwards;
 	}
 	.side-swap.from-above {
-		animation: side-in-above 240ms var(--ease-smooth) both;
-		will-change: transform, opacity, filter;
+		animation: side-in-above 200ms var(--ease-smooth) backwards;
 	}
 	.drawer-title {
 		display: inline-flex;
@@ -4890,8 +5944,8 @@
 		flex-shrink: 0;
 	}
 	.decision-fields .ta-grow {
-		flex: 1 1 46px;
-		min-height: 46px;
+		flex: 1 1 72px;
+		min-height: 72px;
 		padding: 7px 9px;
 		resize: vertical;
 	}
@@ -4899,8 +5953,8 @@
 		flex: 0 0 auto;
 	}
 	.decision-fields .ta-primary {
-		flex: 1.25 1 56px;
-		min-height: 56px;
+		flex: 1 1 72px;
+		min-height: 72px;
 	}
 	.decision-footer {
 		position: relative;
@@ -5864,6 +6918,106 @@
 		padding: 20px 22px;
 	}
 
+	.ro-pill {
+		display: inline-flex;
+		align-items: center;
+		gap: 5px;
+		height: 22px;
+		padding: 0 9px;
+		border-radius: 999px;
+		background: var(--color-surface-2);
+		border: 1px solid var(--color-frame-border);
+		color: var(--color-fg-muted);
+		font-size: 11px;
+		font-weight: 600;
+		letter-spacing: 0.01em;
+	}
+	.ro-pill.is-editing {
+		background: var(--color-warn-soft, rgba(245, 158, 11, 0.12));
+		border-color: rgba(245, 158, 11, 0.3);
+		color: var(--color-warn-text, #b45309);
+	}
+	.ro-pill.is-sp {
+		background: var(--color-info-soft, #eef2ff);
+		border-color: rgba(99, 102, 241, 0.28);
+		color: var(--color-info-text, #4338ca);
+	}
+	.sp-prefill-hint {
+		margin: 0 0 2px;
+		font-size: 11px;
+		font-weight: 500;
+		color: var(--color-fg-muted);
+	}
+	.btn-send-back {
+		width: 100%;
+		height: 34px;
+		padding: 0 8px;
+		border-radius: 999px;
+		border: 1px solid #2563eb;
+		background: #2563eb;
+		color: #ffffff;
+		font-family: var(--font-display);
+		font-size: 12.5px;
+		font-weight: 700;
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		gap: 5px;
+		white-space: nowrap;
+		cursor: pointer;
+		transition: background-color 140ms ease, border-color 140ms ease, transform 120ms ease;
+	}
+	.btn-send-back:hover:not(:disabled) {
+		background: #1d4ed8;
+		border-color: #1d4ed8;
+	}
+	.btn-send-back:disabled {
+		opacity: 0.55;
+		cursor: default;
+	}
+	.ro-status {
+		display: inline-flex;
+		align-items: center;
+		height: 22px;
+		padding: 0 9px;
+		border-radius: 999px;
+		font-size: 11px;
+		font-weight: 600;
+		background: var(--color-surface-2);
+		border: 1px solid var(--color-frame-border);
+		color: var(--color-fg-muted);
+	}
+	.ro-status.is-ok {
+		background: var(--color-ok-soft, rgba(16, 185, 129, 0.12));
+		border-color: rgba(16, 185, 129, 0.28);
+		color: var(--color-ok-text, #059669);
+	}
+	.ro-status.is-warn {
+		background: var(--color-warn-soft, rgba(245, 158, 11, 0.12));
+		border-color: rgba(245, 158, 11, 0.28);
+		color: var(--color-warn-text, #b45309);
+	}
+	.ro-status.is-danger {
+		background: var(--color-danger-soft, rgba(239, 68, 68, 0.12));
+		border-color: rgba(239, 68, 68, 0.28);
+		color: var(--color-danger-text, #dc2626);
+	}
+	textarea:disabled,
+	textarea.ta-grow:disabled {
+		opacity: 0.88;
+		cursor: default;
+		background: var(--color-surface-2);
+		color: var(--color-fg);
+		resize: none !important;
+	}
+	textarea:disabled::-webkit-resizer {
+		display: none;
+	}
+	.chk:disabled {
+		cursor: default;
+		opacity: 0.85;
+	}
+
 	/* Lapse picker modal */
 	.lapse-modal {
 		width: min(460px, 100%);
@@ -6721,10 +7875,24 @@
 	.cut-box {
 		display: flex;
 		flex-direction: column;
+		flex: 1 1 112px;
+		min-height: 112px;
 		gap: 7px;
 		padding: 9px;
 		border-radius: var(--r-control);
 		background: var(--color-warn-soft);
+	}
+	.cut-box .cut-ta {
+		flex: 1 1 68px;
+		min-height: 68px;
+		padding: 7px 9px;
+		resize: vertical;
+	}
+	.cut-box .cut-ta:global(.is-manual) {
+		flex: 0 0 auto;
+	}
+	.cut-box:has(.cut-ta:global(.is-manual)) {
+		flex: 0 0 auto;
 	}
 	.hold-row {
 		display: flex;
@@ -6749,6 +7917,68 @@
 		display: grid;
 		grid-template-columns: 1fr 1fr;
 		gap: 6px;
+	}
+	.action-row.is-three {
+		grid-template-columns: repeat(3, minmax(0, 1fr));
+	}
+	.action-row.is-three .btn-approve,
+	.action-row.is-three .btn-return,
+	.action-row.is-three .btn-send-back {
+		padding: 0 8px;
+		font-size: 12.5px;
+		white-space: nowrap;
+	}
+	.kbd-tip-wrap {
+		position: relative;
+		width: 100%;
+	}
+	.kbd-tip {
+		position: relative;
+	}
+	.kbd-tip::after {
+		content: attr(data-kbd);
+		position: absolute;
+		left: 50%;
+		bottom: calc(100% + 6px);
+		transform: translate(-50%, 3px);
+		padding: 4px 8px;
+		border-radius: 7px;
+		background: #111318;
+		color: #ffffff;
+		border: 1px solid rgba(255, 255, 255, 0.16);
+		font-family: var(--font-sans);
+		font-size: 11px;
+		font-weight: 600;
+		letter-spacing: 0.08em;
+		line-height: 1.2;
+		white-space: nowrap;
+		box-shadow: 0 8px 20px rgba(0, 0, 0, 0.24);
+		opacity: 0;
+		pointer-events: none;
+		z-index: 50;
+		transition: opacity 120ms ease, transform 120ms ease;
+		transition-delay: 0s;
+	}
+	.kbd-tip.kbd-tip-right::after {
+		left: auto;
+		right: 0;
+		transform: translate(0, 4px);
+	}
+	:global([data-theme='dark']) .kbd-tip::after {
+		background: #f4f5f7;
+		color: #0e1015;
+		border-color: rgba(255, 255, 255, 0.24);
+		box-shadow: 0 8px 20px rgba(0, 0, 0, 0.5);
+	}
+	.kbd-tip:hover::after,
+	.kbd-tip:focus-visible::after {
+		opacity: 1;
+		transform: translate(-50%, 0);
+		transition-delay: 2s;
+	}
+	.kbd-tip.kbd-tip-right:hover::after,
+	.kbd-tip.kbd-tip-right:focus-visible::after {
+		transform: translate(0, 0);
 	}
 	.btn-approve,
 	.btn-return {
@@ -7089,6 +8319,14 @@
 		background: var(--color-danger-soft);
 		color: #be123c;
 	}
+	.confirm-icon.info {
+		background: rgba(37, 99, 235, 0.12);
+		color: #2563eb;
+	}
+	:global([data-theme='dark']) .confirm-icon.info {
+		background: rgba(59, 130, 246, 0.2);
+		color: #93c5fd;
+	}
 	.confirm-title {
 		margin: 2px 0 0;
 		font-family: var(--font-display);
@@ -7213,6 +8451,12 @@
 	}
 	.confirm-go.danger:hover {
 		background: #9f1239;
+	}
+	.confirm-go.info {
+		background: #2563eb;
+	}
+	.confirm-go.info:hover {
+		background: #1d4ed8;
 	}
 	.confirm-actions kbd {
 		font-family: var(--font-mono);

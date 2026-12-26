@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
-import { formatLocation, startEdaWorker } from './worker-base.mjs';
+import { formatLocation, resolveSafeTarget, safeExtractZip, startEdaWorker } from './worker-base.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -57,13 +57,13 @@ async function runCheck({ workDir, meta, bundleBytes }) {
 		throw new Error('kicad-cli is not installed in this worker image');
 	}
 
+	const targetPath = resolveSafeTarget(workDir, meta.target);
 	const tool = `kicad-cli ${version}`;
 	const bundlePath = join(workDir, 'bundle.zip');
 	await writeFile(bundlePath, bundleBytes);
-	await execFileAsync('unzip', ['-q', '-o', bundlePath, '-d', workDir]);
+	await safeExtractZip(bundlePath, bundleBytes, workDir);
 
 	const wants = new Set(Array.isArray(meta.run) ? meta.run : ['drc', 'erc']);
-	const targetPath = join(workDir, meta.target);
 	const out = {};
 
 	if (wants.has('drc') && meta.target.toLowerCase().endsWith('.kicad_pcb')) {

@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
-import { formatLocation, startEdaWorker } from './worker-base.mjs';
+import { formatLocation, resolveSafeTarget, safeExtractZip, startEdaWorker } from './worker-base.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -52,13 +52,13 @@ async function runCheck({ workDir, meta, bundleBytes }) {
 		);
 	}
 
+	let projectPath = resolveSafeTarget(workDir, meta.target);
 	const isStd = meta.kind === 'easyeda_std' || meta.target.toLowerCase().endsWith('.json');
 	const tool = isStd ? `easyeda-std → pro ${version}` : `easyeda-pro ${version}`;
 	const bundlePath = join(workDir, 'bundle.zip');
 	await writeFile(bundlePath, bundleBytes);
-	await execFileAsync('unzip', ['-q', '-o', bundlePath, '-d', workDir]);
+	await safeExtractZip(bundlePath, bundleBytes, workDir);
 
-	let projectPath = join(workDir, meta.target);
 	if (isStd) {
 		// Convert EasyEDA Standard JSON into EasyEDA Pro .epro before running native DRC/ERC
 		const convertedPath = join(workDir, 'converted.epro');

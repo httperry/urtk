@@ -13,3 +13,5 @@ apps/standalone/src/lib/server/past-projects/ships.local.ts
 
 # Local runtime state
 .urtk-queue-priority.json
+.urtk-ysws-config.json
+.urtk-rubric.json

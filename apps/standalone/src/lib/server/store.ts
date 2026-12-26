@@ -1,3 +1,6 @@
+import { randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
 import type {
 	CheckState,
 	NewReviewFlag,
@@ -11,15 +14,21 @@ import type {
 	ShipSnapshot
 } from '@urtk/types';
 import { createMockAdapter } from '../mock-adapter';
+import { buildMockCompletedReviews, type CompletedReviewItem } from './completed';
 import { engineDiff, engineInspect, enginePrechecks } from './engine';
 import {
 	addhostFlag,
 	gethostShip,
+	gethostShipMakerIdentity,
 	ishostConfigured,
 	listhostQueue,
 	resolvehostFlag,
-	submithostDecision
+	submithostDecision,
+	hostShipExists,
+	type hostShipMakerIdentity
 } from './host';
+
+const MAX_CHECKS_SHIPS = 500;
 
 interface StoredShip {
 	snapshot: ShipSnapshot;
@@ -33,6 +42,8 @@ interface StoredShip {
 class ReviewStore {
 	private ships = new Map<string, StoredShip>();
 	private checksByShip = new Map<string, Map<string, CheckState>>();
+	private rubricLoaded = false;
+	private rubricLoadedPath: string | null = null;
 	private rubric: RubricItem[] = [
 		{
 			id: 'r-readme',
@@ -79,7 +90,11 @@ class ReviewStore {
 	private seeded = false;
 
 	private shouldUseMock(): boolean {
-		return !ishostConfigured() && process.env.URTK_USE_MOCK === '1';
+		return (
+			process.env.NODE_ENV !== 'production' &&
+			!ishostConfigured() &&
+			process.env.URTK_USE_MOCK === '1'
+		);
 	}
 
 	async ensureSeeded() {
@@ -101,6 +116,14 @@ class ReviewStore {
 				this.pastProjects.set(snap.makerId, await mock.loadPastProjects(snap.makerId));
 			}
 		}
+		// Seed mock ships awaiting 2nd-pass QA so the elevated 2nd-pass queue is populated
+		for (const item of buildMockCompletedReviews()) {
+			if (item.status !== 'pending_second_pass') continue;
+			const sid = item.shipId ?? item.id;
+			if (!this.ships.has(sid)) {
+				this.ships.set(sid, this.synthesizeMockCompletedEntry(item));
+			}
+		}
 	}
 
 	async listQueue(stageFilter?: string): Promise<QueueItem[]> {
@@ -116,12 +139,25 @@ class ReviewStore {
 			.map((s) => ({
 				id: s.snapshot.id,
 				projectName: s.snapshot.projectName,
+				projectDescription: s.snapshot.projectDescription,
 				makerName: s.snapshot.makerName,
+				makerAvatarUrl: s.snapshot.maker?.avatarUrl,
+				coverImageUrl: s.snapshot.coverImageUrl,
+				hoursLogged: s.snapshot.hours?.rawHours,
 				kind: s.snapshot.kind,
 				tier: s.snapshot.tier,
 				shipType: s.snapshot.shipType,
 				stage: s.snapshot.stage,
+				reviewStage: s.snapshot.reviewStage,
 				createdAt: s.snapshot.createdAt,
+				previousReviewerName: s.snapshot.previousReviewerName,
+				...(s.snapshot.id === 'ship-sw-2'
+					? {
+							returnedAt: '2026-12-18T14:00:00Z',
+							resubmittedAt: s.snapshot.createdAt,
+							returnSeverity: 'low' as const
+						}
+					: {}),
 				priorityForYou: s.snapshot.priorityForCurrentReviewer,
 				flagCount: s.flags.length,
 				highFlagCount: s.flags.filter((f) => f.severity === 'high' && !f.resolvedAt).length
@@ -149,7 +185,16 @@ class ReviewStore {
 		}
 		if (!this.shouldUseMock()) return null;
 		await this.ensureSeeded();
-		const entry = this.ships.get(id);
+		let entry = this.ships.get(id);
+		if (!entry) {
+			const mockDone = buildMockCompletedReviews().find(
+				(c) => (c.shipId ?? c.id) === id || c.id === id
+			);
+			if (mockDone) {
+				entry = this.synthesizeMockCompletedEntry(mockDone);
+				this.ships.set(id, entry);
+			}
+		}
 		if (!entry) return null;
 		return {
 			ship: {
@@ -161,6 +206,104 @@ class ReviewStore {
 			preChecks: entry.preChecks,
 			flags: entry.flags,
 			decision: entry.decision ?? null
+		};
+	}
+
+	private synthesizeMockCompletedEntry(item: CompletedReviewItem): StoredShip {
+		const isCut =
+			item.status === 'approved' &&
+			item.hoursLogged !== undefined &&
+			item.approvedHours !== undefined &&
+			item.approvedHours < item.hoursLogged;
+		const outcome =
+			item.status === 'rejected'
+				? 'rejected'
+				: item.status === 'returned'
+					? 'changes_requested'
+					: isCut
+						? 'approved_with_hours_cut'
+						: 'approved';
+		const rawHours = item.hoursLogged ?? 0;
+		const makerId = `maker-${item.makerName.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`;
+		const snapshot: ShipSnapshot = {
+			id: item.shipId ?? item.id,
+			shipNumber: 1,
+			projectId: `proj-${item.id}`,
+			projectName: item.projectName,
+			projectDescription: item.note ?? `Finalized ${item.kind} review record.`,
+			makerId,
+			makerName: item.makerName,
+			maker: {
+				id: makerId,
+				fullName: item.makerName,
+				avatarUrl: item.makerAvatarUrl
+			},
+			kind: item.kind,
+			tier: item.tier,
+			shipType: 'new',
+			stage: item.status === 'pending_second_pass' ? 'second_pass' : 'decided',
+			createdAt: item.completedAt,
+			coverImageUrl: item.coverImageUrl,
+			repoUrl: `https://github.com/hackclub/${item.id}`,
+			hours: {
+				rawHours,
+				source: 'code-tracker',
+				breakdown:
+					rawHours > 0
+						? [
+								{
+									label: 'code-tracker',
+									kind: 'code-tracker',
+									hours: Math.round(rawHours * 0.65 * 10) / 10
+								},
+								{
+									label: 'Lapse',
+									kind: 'lapses',
+									hours: Math.round(rawHours * 0.2 * 10) / 10
+								},
+								{
+									label: 'Journal',
+									kind: 'journal',
+									hours: Math.round(rawHours * 0.15 * 10) / 10
+								}
+							]
+						: []
+			},
+			files: [],
+			commits: [],
+			diffSinceLastShip: [],
+			bom: [],
+			cadFiles: [],
+			pcbFiles: [],
+			pastReviews: [
+				{
+					id: `rev-${item.id}`,
+					shipNumber: 1,
+					reviewerName: item.reviewerName,
+					pass: item.isSecondPassDone ? 'second_pass' : 'first_pass',
+					outcome,
+					reviewedAt: item.completedAt,
+					loggedHours: item.hoursLogged,
+					approvedHours: item.approvedHours,
+					noteToMaker: item.note ?? '',
+					justification: item.note
+				}
+			]
+		};
+		return {
+			snapshot,
+			checks: new Map(),
+			preChecks: [],
+			flags: [],
+			decision: {
+				outcome,
+				returnSeverity: item.returnSeverity,
+				approvedHours: item.approvedHours,
+				deflationReasonTags: [],
+				makerFeedback: item.note ?? '',
+				holdForSecondPass: item.status === 'pending_second_pass',
+				decidedAt: item.completedAt
+			}
 		};
 	}
 
@@ -181,7 +324,7 @@ class ReviewStore {
 		bomTotalDeclared?: number;
 	}): Promise<ShipSnapshot> {
 		await this.ensureSeeded();
-		const id = `ship-${Date.now()}`;
+		const id = `ship-${randomUUID()}`;
 		let files = [] as ShipSnapshot['files'];
 		let commits = [] as ShipSnapshot['commits'];
 		let diffSinceLastShip = [] as ShipSnapshot['diffSinceLastShip'];
@@ -221,7 +364,7 @@ class ReviewStore {
 				for (const [otherId, other] of this.ships.entries()) {
 					if (other.treeHash && other.treeHash === treeHash) {
 						flags.push({
-							id: `flag-dup-${Date.now()}`,
+							id: `flag-dup-${randomUUID()}`,
 							source: 'precheck',
 							kind: 'possible_double_dip',
 							severity: 'high',
@@ -234,7 +377,7 @@ class ReviewStore {
 		} catch (err) {
 			preChecks = [
 				{
-					id: `pc-engine-offline-${Date.now()}`,
+					id: `pc-engine-offline-${randomUUID()}`,
 					checkKey: 'engine_inspect',
 					status: 'warn',
 					summary: `Could not reach @urtk/engine: ${err instanceof Error ? err.message : 'offline'}`,
@@ -246,7 +389,7 @@ class ReviewStore {
 		const snapshot: ShipSnapshot = {
 			id,
 			shipNumber: 1,
-			projectId: `proj-${Date.now()}`,
+			projectId: `proj-${randomUUID()}`,
 			projectName: input.projectName,
 			makerId: input.makerId ?? `maker-${input.makerName.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`,
 			makerName: input.makerName,
@@ -285,8 +428,14 @@ class ReviewStore {
 
 	async saveCheck(shipId: string, rubricId: string, passed: boolean, note?: string) {
 		if (ishostConfigured()) {
+			const exists = await hostShipExists(shipId);
+			if (!exists) return false;
 			let map = this.checksByShip.get(shipId);
 			if (!map) {
+				if (this.checksByShip.size >= MAX_CHECKS_SHIPS) {
+					const oldest = this.checksByShip.keys().next().value;
+					if (oldest !== undefined) this.checksByShip.delete(oldest);
+				}
 				map = new Map();
 				this.checksByShip.set(shipId, map);
 			}
@@ -311,7 +460,7 @@ class ReviewStore {
 		if (!entry) return null;
 		const created: ReviewFlag = {
 			...flag,
-			id: `flag-${Date.now()}`,
+			id: `flag-${randomUUID()}`,
 			createdAt: new Date().toISOString()
 		};
 		entry.flags = [created, ...entry.flags];
@@ -338,17 +487,40 @@ class ReviewStore {
 	async submitDecision(
 		shipId: string,
 		decision: ReviewDecision,
-		actor?: { userId?: number; slackId?: string }
+		actor?: { userId?: number; slackId?: string },
+		options?: { allowOverride?: boolean }
 	): Promise<boolean> {
 		if (ishostConfigured()) {
-			return submithostDecision(shipId, decision, actor);
+			return submithostDecision(shipId, decision, actor, options);
 		}
 		if (!this.shouldUseMock()) return false;
 		await this.ensureSeeded();
 		const entry = this.ships.get(shipId);
 		if (!entry) return false;
-		entry.decision = { ...decision, decidedAt: new Date().toISOString() };
+		const nowIso = new Date().toISOString();
+		const wasAlreadyReviewed = Boolean(entry.snapshot.pastReviews && entry.snapshot.pastReviews.length > 0);
+		entry.decision = { ...decision, decidedAt: nowIso };
 		entry.snapshot.stage = decision.holdForSecondPass ? 'second_pass' : 'decided';
+		if (wasAlreadyReviewed && entry.snapshot.pastReviews) {
+			// Keep the 1st-pass (main) review entry intact; append the 2nd-pass QA/override entry
+			const base = entry.snapshot.pastReviews[0];
+			entry.snapshot.pastReviews = [
+				{
+					id: `rev-sp-${randomUUID()}`,
+					shipNumber: base.shipNumber,
+					pass: 'second_pass',
+					outcome: decision.outcome,
+					reviewerName: '2nd pass reviewer',
+					reviewedAt: nowIso,
+					loggedHours: base.loggedHours,
+					approvedHours: decision.approvedHours,
+					noteToMaker: decision.makerFeedback,
+					justification: decision.internalNote,
+					deflationJustification: decision.deflationNote
+				},
+				...entry.snapshot.pastReviews
+			];
+		}
 		if (decision.outcome === 'changes_requested') {
 			entry.snapshot.previousFeedback = decision.makerFeedback;
 			entry.snapshot.previousReviewerName = 'Previous Reviewer';
@@ -356,22 +528,111 @@ class ReviewStore {
 		return true;
 	}
 
+	async reopenShip(shipId: string, target: 'first_pass' | 'second_pass'): Promise<'ok' | 'not_found' | 'unsupported'> {
+		if (ishostConfigured()) {
+			return 'unsupported';
+		}
+		if (!this.shouldUseMock()) return 'not_found';
+		await this.ensureSeeded();
+		let entry = this.ships.get(shipId);
+		if (!entry) {
+			const mockDone = buildMockCompletedReviews().find(
+				(c) => (c.shipId ?? c.id) === shipId || c.id === shipId
+			);
+			if (mockDone) {
+				entry = this.synthesizeMockCompletedEntry(mockDone);
+				this.ships.set(shipId, entry);
+			}
+		}
+		if (!entry) return 'not_found';
+		entry.snapshot.stage = target === 'second_pass' ? 'second_pass' : 'review';
+		entry.snapshot.reviewStage = target === 'second_pass' ? 'first_pass' : undefined;
+		return 'ok';
+	}
+
+	private getRubricStatePath(): string {
+		const raw = (process.env.URTK_RUBRIC_STATE_PATH || '').trim();
+		return raw ? resolve(process.cwd(), raw) : resolve(process.cwd(), '.urtk-rubric.json');
+	}
+
+	private ensureRubricLoaded(): void {
+		const path = this.getRubricStatePath();
+		if (this.rubricLoaded && this.rubricLoadedPath === path) return;
+		if (!existsSync(path)) {
+			this.rubricLoaded = true;
+			this.rubricLoadedPath = path;
+			return;
+		}
+		try {
+			const parsed = JSON.parse(readFileSync(path, 'utf8')) as { rubric?: RubricItem[] };
+			if (Array.isArray(parsed?.rubric)) {
+				this.rubric = parsed.rubric;
+			}
+			this.rubricLoaded = true;
+			this.rubricLoadedPath = path;
+		} catch (err) {
+			console.error('[store] failed to load rubric state', err);
+		}
+	}
+
+	private persistRubric(): void {
+		const path = this.getRubricStatePath();
+		const tmpPath = `${path}.tmp-${process.pid}-${randomUUID()}`;
+		try {
+			mkdirSync(dirname(path), { recursive: true });
+			writeFileSync(tmpPath, JSON.stringify({ rubric: this.rubric }, null, 2) + '\n', 'utf8');
+			renameSync(tmpPath, path);
+		} catch (err) {
+			console.error('[store] failed to persist rubric state', err);
+			try {
+				if (existsSync(tmpPath)) unlinkSync(tmpPath);
+			} catch {
+				// ignore cleanup error
+			}
+		}
+	}
+
 	listRubric(kind?: ProjectKind): RubricItem[] {
+		this.ensureRubricLoaded();
 		return this.rubric
 			.filter((r) => !kind || r.kind === 'both' || r.kind === kind)
 			.sort((a, b) => a.sortOrder - b.sortOrder);
 	}
 
 	addRubricItem(item: Omit<RubricItem, 'id'>): RubricItem {
-		const created: RubricItem = { ...item, id: `r-${Date.now()}` };
+		this.ensureRubricLoaded();
+		const created: RubricItem = { ...item, id: `r-${randomUUID()}` };
 		this.rubric.push(created);
+		this.persistRubric();
 		return created;
 	}
 
+	/** Server-only lookup of a ship owner's unique identifiers for self-review prevention. */
+	async getShipOwnerIdentity(
+		id: string
+	): Promise<Partial<hostShipMakerIdentity> | null> {
+		if (ishostConfigured()) {
+			return await gethostShipMakerIdentity(id);
+		}
+		if (!this.shouldUseMock()) return null;
+		await this.ensureSeeded();
+		const s = this.ships.get(id);
+		if (!s) return null;
+		return {
+			userId: s.snapshot.makerId || s.snapshot.maker?.id,
+			slackId: s.snapshot.maker?.slackId
+		};
+	}
+
 	deleteRubricItem(id: string): boolean {
+		this.ensureRubricLoaded();
 		const before = this.rubric.length;
 		this.rubric = this.rubric.filter((r) => r.id !== id);
-		return this.rubric.length < before;
+		if (this.rubric.length < before) {
+			this.persistRubric();
+			return true;
+		}
+		return false;
 	}
 }
 

@@ -1,8 +1,10 @@
 import { json } from '@sveltejs/kit';
+import type { ProjectKind } from '@urtk/types';
 import { scoreQueueItem, sortQueueItems, type QueueSortMode } from '$lib/queue-scoring';
-import { resolveReviewer } from '$lib/server/auth';
+import { isMockDevMode, resolveReviewer } from '$lib/server/auth';
 import { getPriorityRule } from '$lib/server/queue-priority';
 import { store } from '$lib/server/store';
+import { canManageProgramConfig } from '$lib/server/ysws-config-store';
 import type { RequestHandler } from './$types';
 
 export const GET: RequestHandler = async ({ url, cookies }) => {
@@ -23,14 +25,74 @@ export const GET: RequestHandler = async ({ url, cookies }) => {
 	return json({ items, total: items.length, priorityRule: rule });
 };
 
-export const POST: RequestHandler = async ({ request }) => {
-	const body = await request.json();
-	if (!body?.projectName || !body?.makerName || !body?.repoUrl || !body?.kind) {
+export const POST: RequestHandler = async ({ request, cookies }) => {
+	if (!isMockDevMode()) {
+		const reviewer = await resolveReviewer(cookies);
+		if (!reviewer) {
+			return json({ error: 'Authentication required' }, { status: 401 });
+		}
+		if (!canManageProgramConfig(reviewer.roles)) {
+			return json({ error: 'Elevated role required to ingest ships' }, { status: 403 });
+		}
+	}
+
+	let rawBody: unknown;
+	try {
+		rawBody = await request.json();
+	} catch {
+		return json({ error: 'Invalid JSON body' }, { status: 400 });
+	}
+	if (!rawBody || typeof rawBody !== 'object' || Array.isArray(rawBody)) {
+		return json({ error: 'Request body must be a JSON object' }, { status: 400 });
+	}
+	const body = rawBody as Record<string, unknown>;
+	const projectName = typeof body.projectName === 'string' ? body.projectName.trim() : '';
+	const makerName = typeof body.makerName === 'string' ? body.makerName.trim() : '';
+	const repoUrl = typeof body.repoUrl === 'string' ? body.repoUrl.trim() : '';
+	const kind = body.kind;
+	if (!projectName || !makerName || !repoUrl || (kind !== 'hardware' && kind !== 'software')) {
 		return json(
-			{ error: 'projectName, makerName, kind, and repoUrl are required' },
+			{ error: 'projectName, makerName, kind (hardware|software), and repoUrl are required' },
 			{ status: 400 }
 		);
 	}
-	const ship = await store.ingestShip(body);
+	if (projectName.length > 200 || makerName.length > 200 || repoUrl.length > 1024) {
+		return json({ error: 'Input field exceeds maximum length' }, { status: 400 });
+	}
+	try {
+		const parsedRepo = new URL(repoUrl);
+		if (parsedRepo.protocol !== 'https:' && parsedRepo.protocol !== 'http:') {
+			return json({ error: 'repoUrl must use https:// or http://' }, { status: 400 });
+		}
+	} catch {
+		return json({ error: 'repoUrl must be a valid URL' }, { status: 400 });
+	}
+
+	const ship = await store.ingestShip({
+		projectName,
+		makerName,
+		makerId: typeof body.makerId === 'string' ? body.makerId.slice(0, 120) : undefined,
+		kind: kind as ProjectKind,
+		tier: typeof body.tier === 'number' && Number.isInteger(body.tier) ? body.tier : undefined,
+		shipType:
+			body.shipType === 'new' || body.shipType === 'update' || body.shipType === 'resubmission'
+				? body.shipType
+				: undefined,
+		repoUrl,
+		commitSha: typeof body.commitSha === 'string' ? body.commitSha.slice(0, 64) : undefined,
+		previousShipCommitSha:
+			typeof body.previousShipCommitSha === 'string'
+				? body.previousShipCommitSha.slice(0, 64)
+				: undefined,
+		previousFeedback:
+			typeof body.previousFeedback === 'string' ? body.previousFeedback.slice(0, 4000) : undefined,
+		demoUrl: typeof body.demoUrl === 'string' ? body.demoUrl.slice(0, 1024) : undefined,
+		journalUrl: typeof body.journalUrl === 'string' ? body.journalUrl.slice(0, 1024) : undefined,
+		makerNotes: typeof body.makerNotes === 'string' ? body.makerNotes.slice(0, 4000) : undefined,
+		bomTotalDeclared:
+			typeof body.bomTotalDeclared === 'number' && Number.isFinite(body.bomTotalDeclared)
+				? body.bomTotalDeclared
+				: undefined
+	});
 	return json({ ship }, { status: 201 });
 };

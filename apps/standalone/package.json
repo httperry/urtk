@@ -15,14 +15,19 @@
 		"@urtk/types": "workspace:*",
 		"@urtk/viewers": "workspace:*",
 		"@urtk/workspace": "workspace:*",
+		"framer-motion": "^15.0.3",
 		"pg": "^8.23.1",
-		"playwright-core": "^1.66.1"
+		"playwright-core": "^1.66.1",
+		"react": "^19.3.1",
+		"react-dom": "^19.3.1"
 	},
 	"devDependencies": {
 		"@sveltejs/adapter-auto": "^6.0.0",
 		"@sveltejs/kit": "^2.22.0",
 		"@sveltejs/vite-plugin-svelte": "^6.0.0",
 		"@types/pg": "^8.23.1",
+		"@types/react": "^19.3.4",
+		"@types/react-dom": "^19.3.0",
 		"svelte": "^5.30.0",
 		"svelte-check": "^4.2.0",
 		"typescript": "^5.8.0",

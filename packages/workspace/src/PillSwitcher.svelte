@@ -1,4 +1,6 @@
 <script lang="ts">
+	import { onDestroy } from 'svelte';
+
 	export interface PillOption {
 		id: string;
 		label: string;
@@ -34,6 +36,9 @@
 	let velLeft = 0;
 	let velWidth = 0;
 	let rafId: number | null = null;
+	let measureRafId: number | null = null;
+	let dragResetTimer: ReturnType<typeof setTimeout> | null = null;
+	let activeDragCleanup: (() => void) | null = null;
 
 	function startSpring() {
 		if (rafId !== null) return;
@@ -141,9 +146,41 @@
 
 	$effect(() => {
 		void value;
+		void options;
 		if (!dragging) {
-			requestAnimationFrame(() => measure(ready));
+			if (measureRafId !== null) cancelAnimationFrame(measureRafId);
+			measureRafId = requestAnimationFrame(() => {
+				measureRafId = null;
+				measure(ready);
+			});
 		}
+	});
+
+	$effect(() => {
+		const el = trackEl;
+		if (!el || typeof ResizeObserver === 'undefined') return;
+		const ro = new ResizeObserver(() => {
+			if (!dragging) measure(false);
+		});
+		ro.observe(el);
+		return () => ro.disconnect();
+	});
+
+	onDestroy(() => {
+		if (rafId !== null) {
+			cancelAnimationFrame(rafId);
+			rafId = null;
+		}
+		if (measureRafId !== null) {
+			cancelAnimationFrame(measureRafId);
+			measureRafId = null;
+		}
+		if (dragResetTimer !== null) {
+			clearTimeout(dragResetTimer);
+			dragResetTimer = null;
+		}
+		activeDragCleanup?.();
+		activeDragCleanup = null;
 	});
 
 	function select(id: string) {
@@ -218,10 +255,15 @@
 			targetLeft = Math.max(minLeft, Math.min(maxRight - dw, rawLeft));
 		};
 
-		const onUp = () => {
+		const cleanupListeners = () => {
 			window.removeEventListener('pointermove', onMove);
 			window.removeEventListener('pointerup', onUp);
 			window.removeEventListener('pointercancel', onUp);
+			if (activeDragCleanup === cleanupListeners) activeDragCleanup = null;
+		};
+
+		const onUp = () => {
+			cleanupListeners();
 			if (!dragging) {
 				hoverId = null;
 				return;
@@ -250,16 +292,22 @@
 				targetWidth = target.offsetWidth;
 			}
 			startSpring();
-			setTimeout(() => {
+			if (dragResetTimer !== null) clearTimeout(dragResetTimer);
+			dragResetTimer = setTimeout(() => {
+				dragResetTimer = null;
 				dragMoved = false;
 			}, 40);
 		};
 
+		activeDragCleanup?.();
+		activeDragCleanup = cleanupListeners;
 		window.addEventListener('pointermove', onMove);
 		window.addEventListener('pointerup', onUp);
 		window.addEventListener('pointercancel', onUp);
 	}
 </script>
+
+<svelte:window onresize={() => { if (!dragging) measure(false); }} />
 
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 <div

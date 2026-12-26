@@ -1,4 +1,5 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { getActivePriorityRule, type PriorityFilterRule } from '../queue-scoring';
 
@@ -13,32 +14,48 @@ const PRIVILEGED_ROLES = new Set([
 	'second_pass'
 ]);
 
-const STATE_PATH = resolve(
-	process.env.URTK_PRIORITY_STATE_PATH || '.urtk-queue-priority.json'
-);
-
 let loaded = false;
+let loadedPath: string | null = null;
 let activePriorityRule: PriorityFilterRule | null = null;
 
+function getStatePath(): string {
+	return resolve(process.env.URTK_PRIORITY_STATE_PATH || '.urtk-queue-priority.json');
+}
+
 function ensureLoaded() {
-	if (loaded) return;
-	loaded = true;
+	const statePath = getStatePath();
+	if (loaded && loadedPath === statePath) return;
+	if (!existsSync(statePath)) {
+		activePriorityRule = null;
+		loaded = true;
+		loadedPath = statePath;
+		return;
+	}
 	try {
-		if (existsSync(STATE_PATH)) {
-			const parsed = JSON.parse(readFileSync(STATE_PATH, 'utf8')) as PriorityFilterRule | null;
-			activePriorityRule = getActivePriorityRule(parsed);
-		}
-	} catch {
+		const parsed = JSON.parse(readFileSync(statePath, 'utf8')) as PriorityFilterRule | null;
+		activePriorityRule = getActivePriorityRule(parsed);
+		loaded = true;
+		loadedPath = statePath;
+	} catch (err) {
+		console.error('[queue-priority] failed to load priority state', err);
 		activePriorityRule = null;
 	}
 }
 
 function persist() {
+	const statePath = getStatePath();
+	const tmpPath = `${statePath}.tmp-${process.pid}-${randomUUID()}`;
 	try {
-		mkdirSync(dirname(STATE_PATH), { recursive: true });
-		writeFileSync(STATE_PATH, JSON.stringify(activePriorityRule, null, 2), 'utf8');
-	} catch {
-		// non-fatal on read-only filesystems
+		mkdirSync(dirname(statePath), { recursive: true });
+		writeFileSync(tmpPath, JSON.stringify(activePriorityRule, null, 2), 'utf8');
+		renameSync(tmpPath, statePath);
+	} catch (err) {
+		console.error('[queue-priority] failed to persist priority state', err);
+		try {
+			if (existsSync(tmpPath)) unlinkSync(tmpPath);
+		} catch {
+			// ignore cleanup error
+		}
 	}
 }
 
@@ -60,6 +77,8 @@ export function setPriorityRule(rule: PriorityFilterRule | null): PriorityFilter
 }
 
 export function canManageQueuePriority(roles: string[]): boolean {
-	if (process.env.URTK_PRIORITY_ROLE_OVERRIDE === '1') return true;
+	if (process.env.NODE_ENV !== 'production' && process.env.URTK_PRIORITY_ROLE_OVERRIDE === '1') {
+		return true;
+	}
 	return roles.some((r) => PRIVILEGED_ROLES.has(r.trim().toLowerCase()));
 }

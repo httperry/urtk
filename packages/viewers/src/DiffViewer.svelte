@@ -243,10 +243,18 @@
 	}
 
 	function fileUrl(path: string): string | null {
-		if (!repoUrl || !toSha) return null;
-		const m = repoUrl.match(/github\.com\/([^/]+\/[^/]+?)(?:\.git|\/|$)/i);
+		if (!repoUrl || !toSha || !/^[a-fA-F0-9]{7,40}$/.test(toSha)) return null;
+		const m = repoUrl.match(/github\.com\/([^/]+)\/([^/]+?)(?:\.git|\/|$)/i);
 		if (!m) return null;
-		return `https://github.com/${m[1]}/blob/${toSha}/${path}`;
+		const owner = m[1];
+		const repo = m[2];
+		const segOk = (s: string) => s && s !== '.' && s !== '..' && /^[A-Za-z0-9._-]+$/.test(s);
+		if (!segOk(owner) || !segOk(repo)) return null;
+		const encodedPath = path
+			.split('/')
+			.map((seg) => encodeURIComponent(seg))
+			.join('/');
+		return `https://github.com/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/blob/${toSha}/${encodedPath}`;
 	}
 
 	function formatDate(iso?: string): string {

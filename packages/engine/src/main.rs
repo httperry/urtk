@@ -8,14 +8,13 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use axum::extract::State;
+use axum::extract::{DefaultBodyLimit, State};
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde_json::{json, Value};
 use tokio::sync::Semaphore;
-use tower_http::cors::CorsLayer;
 
 use crate::git::{detect_language, diff_commits, ensure_cached_repo, inspect_repo, read_blob, resolve_sha};
 use crate::hardware::{parse_bom_csv, run_kicad_check};
@@ -170,7 +169,7 @@ async fn main() {
         .route("/hardware/bom", post(hardware_bom))
         .route("/hardware/drc", post(hardware_drc))
         .route("/mcp", post(mcp_endpoint))
-        .layer(CorsLayer::permissive())
+        .layer(DefaultBodyLimit::max(2 * 1024 * 1024))
         .with_state(state);
 
     let addr = SocketAddr::from(([127, 0, 0, 1], port));

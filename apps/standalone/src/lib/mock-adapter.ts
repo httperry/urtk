@@ -487,10 +487,18 @@ cargo install --path .
 		hours: {
 			rawHours: 8.0,
 			aiPercent: 18,
-			source: 'code-tracker + journal + lapses',
+			source: 'external-tracker + code-tracker + journal + lapses',
 			breakdown: [
-				{ label: 'code-tracker', hours: 5, kind: 'code-tracker', note: 'CLI implementation & state machine' },
-				{ label: 'Journal', hours: 2, kind: 'journal', note: 'Architecture & test notes' },
+				{
+					label: 'external-tracker',
+					hours: 3.5,
+					kind: 'external-tracker',
+					humanHours: 2.4,
+					aiHours: 1.1,
+					note: 'Focus & agent-assisted CLI coding tracked in external-tracker'
+				},
+				{ label: 'code-tracker', hours: 2.5, kind: 'code-tracker', note: 'CLI implementation & state machine' },
+				{ label: 'Journal', hours: 1, kind: 'journal', note: 'Architecture & test notes' },
 				{ label: 'Lapses', hours: 1, kind: 'lapses', note: 'Terminal demo recording' }
 			]
 		},
@@ -768,21 +776,8 @@ export function createMockAdapter(): ReviewAdapter {
 			// In-memory mock
 		},
 		async loadSlackEmojis(names) {
-			// Proxy live Slack emojis from local host server when running; fall back cleanly.
+			// Slack emojis API is optional and YSWS-provided; return offline fallback icons in mock mode.
 			const out: Record<string, string> = {};
-			try {
-				const res = await fetch(
-					`/api/emojis?names=${encodeURIComponent(names.join(','))}`
-				);
-				if (res.ok) {
-					const data = (await res.json()) as { emojis?: Record<string, string> };
-					if (data.emojis) {
-						Object.assign(out, data.emojis);
-					}
-				}
-			} catch {
-				// Offline fallback below
-			}
 			const fallback: Record<string, string> = {
 				shipit:
 					"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Ctext y='19' font-size='18'%3E%F0%9F%9A%80%3C/text%3E%3C/svg%3E",

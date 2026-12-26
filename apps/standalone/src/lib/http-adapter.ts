@@ -11,12 +11,28 @@ import type {
 	SlackEmojiMap
 } from '@urtk/types';
 
+const MAX_SHIP_CACHE_ENTRIES = 25;
+
 /**
  * Browser-side ReviewAdapter backed by @urtk/standalone's server API routes
  * (which connect directly to the host PostgreSQL database when configured).
  */
-export function createHttpAdapter(): ReviewAdapter {
+export function createHttpAdapter(options: { emojisEndpoint?: string } = {}): ReviewAdapter {
 	const shipCache = new Map<string, { ship: ShipSnapshot; pastProjects: PastProject[]; preChecks: PreCheckResult[]; flags: ReviewFlag[] }>();
+	const emojisEndpoint = options.emojisEndpoint?.trim() || '';
+
+	function setCachedShip(
+		shipId: string,
+		entry: { ship: ShipSnapshot; pastProjects: PastProject[]; preChecks: PreCheckResult[]; flags: ReviewFlag[] }
+	) {
+		if (shipCache.has(shipId)) {
+			shipCache.delete(shipId);
+		} else if (shipCache.size >= MAX_SHIP_CACHE_ENTRIES) {
+			const oldestKey = shipCache.keys().next().value;
+			if (oldestKey !== undefined) shipCache.delete(oldestKey);
+		}
+		shipCache.set(shipId, entry);
+	}
 
 	return {
 		async listQueue(): Promise<QueueItem[]> {
@@ -34,7 +50,7 @@ export function createHttpAdapter(): ReviewAdapter {
 				preChecks?: PreCheckResult[];
 				flags?: ReviewFlag[];
 			};
-			shipCache.set(shipId, {
+			setCachedShip(shipId, {
 				ship: data.ship,
 				pastProjects: data.pastProjects ?? [],
 				preChecks: data.preChecks ?? [],
@@ -43,24 +59,30 @@ export function createHttpAdapter(): ReviewAdapter {
 			return data.ship;
 		},
 		async loadPastProjects(makerId: string): Promise<PastProject[]> {
+			let found: ShipSnapshot | null = null;
 			for (const cached of shipCache.values()) {
 				if (cached.ship.makerId === makerId) {
 					if (cached.pastProjects.length > 0) return cached.pastProjects;
-					const params = new URLSearchParams();
-					if (cached.ship.maker?.githubUsername) params.set('github', cached.ship.maker.githubUsername);
-					if (cached.ship.maker?.slackId) params.set('slackId', cached.ship.maker.slackId);
-					if (cached.ship.makerName) params.set('name', cached.ship.makerName);
-					if (cached.ship.repoUrl) params.set('excludeRepo', cached.ship.repoUrl);
-					if ([...params.keys()].length === 0) return [];
-					const res = await fetch(`/api/past-projects?${params.toString()}`);
-					if (!res.ok) return [];
-					return (await res.json()) as PastProject[];
+					found = cached.ship;
+					break;
 				}
 			}
-			return [];
+			const params = new URLSearchParams();
+			if (found) {
+				if (found.maker?.githubUsername) params.set('github', found.maker.githubUsername);
+				if (found.maker?.slackId) params.set('slackId', found.maker.slackId);
+				if (found.makerName) params.set('name', found.makerName);
+				if (found.repoUrl) params.set('excludeRepo', found.repoUrl);
+			} else if (makerId) {
+				params.set('name', makerId);
+			}
+			if ([...params.keys()].length === 0) return [];
+			const res = await fetch(`/api/past-projects?${params.toString()}`);
+			if (!res.ok) return [];
+			return (await res.json()) as PastProject[];
 		},
 		async loadRubric(ctx): Promise<RubricItem[]> {
-			const res = await fetch(`/api/rubric?kind=${encodeURIComponent(ctx.kind)}`);
+			const res = await fetch(`/api/checklist?kind=${encodeURIComponent(ctx.kind)}`);
 			if (!res.ok) return [];
 			const data = (await res.json()) as { items?: RubricItem[] };
 			return data.items ?? [];
@@ -80,11 +102,15 @@ export function createHttpAdapter(): ReviewAdapter {
 			return data.flags ?? [];
 		},
 		async saveCheck(shipId: string, rubricId: string, passed: boolean, note?: string): Promise<void> {
-			await fetch(`/api/ships/${encodeURIComponent(shipId)}/checks`, {
+			const res = await fetch(`/api/ships/${encodeURIComponent(shipId)}/checks`, {
 				method: 'POST',
 				headers: { 'content-type': 'application/json' },
 				body: JSON.stringify({ rubricId, passed, note })
 			});
+			if (!res.ok) {
+				const err = (await res.json().catch(() => ({}))) as { error?: string };
+				throw new Error(err.error ?? `Failed to save checklist item (${res.status})`);
+			}
 		},
 		async addFlag(shipId: string, flag: NewReviewFlag): Promise<ReviewFlag> {
 			const res = await fetch(`/api/ships/${encodeURIComponent(shipId)}/flags`, {
@@ -92,15 +118,25 @@ export function createHttpAdapter(): ReviewAdapter {
 				headers: { 'content-type': 'application/json' },
 				body: JSON.stringify(flag)
 			});
+			if (!res.ok) {
+				const err = (await res.json().catch(() => ({}))) as { error?: string };
+				throw new Error(err.error ?? `Failed to add flag (${res.status})`);
+			}
 			const data = (await res.json()) as { flag: ReviewFlag };
+			shipCache.delete(shipId);
 			return data.flag;
 		},
 		async submitDecision(shipId: string, decision: ReviewDecision): Promise<void> {
-			await fetch(`/api/ships/${encodeURIComponent(shipId)}/decision`, {
+			const res = await fetch(`/api/ships/${encodeURIComponent(shipId)}/decision`, {
 				method: 'POST',
 				headers: { 'content-type': 'application/json' },
 				body: JSON.stringify(decision)
 			});
+			if (!res.ok) {
+				const err = (await res.json().catch(() => ({}))) as { error?: string };
+				throw new Error(err.error ?? `Failed to submit decision (${res.status})`);
+			}
+			shipCache.delete(shipId);
 		},
 		async claimShip(
 			shipId: string
@@ -112,20 +148,33 @@ export function createHttpAdapter(): ReviewAdapter {
 				const data = (await res.json().catch(() => ({}))) as { holder?: string };
 				return { mine: false, holder: data.holder || 'another reviewer' };
 			}
-			if (!res.ok) return { mine: true };
+			if (!res.ok) {
+				return {
+					mine: false,
+					holder: res.status === 401 ? 'Sign in required' : 'Lock unavailable'
+				};
+			}
 			const data = (await res.json().catch(() => ({}))) as { mine?: boolean; expiresAt?: string };
 			return { mine: true, expiresAt: data.expiresAt };
 		},
 		async releaseClaim(shipId: string): Promise<void> {
-			await fetch(`/api/ships/${encodeURIComponent(shipId)}/claim`, {
-				method: 'DELETE',
-				keepalive: true
-			}).catch(() => {});
+			try {
+				const res = await fetch(`/api/ships/${encodeURIComponent(shipId)}/claim`, {
+					method: 'DELETE',
+					keepalive: true
+				});
+				if (!res.ok && res.status !== 404) {
+					console.warn(`[urtk] releaseClaim failed (${res.status}) for ${shipId}`);
+				}
+			} catch {
+				// Ignore expected network abort during keepalive page unload
+			}
 		},
 		async loadSlackEmojis(names: string[]): Promise<SlackEmojiMap> {
-			if (names.length === 0) return {};
+			if (!emojisEndpoint || names.length === 0) return {};
 			try {
-				const res = await fetch(`/api/emojis?names=${encodeURIComponent(names.join(','))}`);
+				const sep = emojisEndpoint.includes('?') ? '&' : '?';
+				const res = await fetch(`${emojisEndpoint}${sep}names=${encodeURIComponent(names.join(','))}`);
 				if (!res.ok) return {};
 				const data = (await res.json()) as SlackEmojiMap;
 				return data ?? {};

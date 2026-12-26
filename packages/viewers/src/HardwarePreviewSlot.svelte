@@ -24,6 +24,7 @@
 		previews: _previews = [],
 		repoUrl = '',
 		repoCommitSha: _repoCommitSha = '',
+		viewerBaseUrl = '/hw-viewer',
 		pane = 'viewer',
 		headerLeft,
 		checks,
@@ -39,6 +40,8 @@
 		previews?: HardwarePreviewAsset[];
 		repoUrl?: string;
 		repoCommitSha?: string;
+		/** Same-origin proxy base path (or external viewer origin). Defaults to `/hw-viewer`. */
+		viewerBaseUrl?: string;
 		pane?: 'viewer' | 'checks';
 		headerLeft?: Snippet;
 		checks?: Snippet;
@@ -92,21 +95,78 @@
 		fullscreen: false
 	});
 
+	const SAFE_SLUG_SEG = /^[A-Za-z0-9._-]+$/;
+
+	function encodeSlugSegments(rawSegments: string[]): string | null {
+		if (rawSegments.length < 2) return null;
+		const encoded: string[] = [];
+		for (const seg of rawSegments) {
+			if (!seg || seg === '.' || seg === '..' || !SAFE_SLUG_SEG.test(seg)) return null;
+			encoded.push(encodeURIComponent(seg));
+		}
+		return encoded.join('/');
+	}
+
+	function safeViewerBaseUrl(raw: string): string {
+		const trimmed = (raw || '/hw-viewer').trim().replace(/\/+$/, '');
+		if (!trimmed) return '/hw-viewer';
+		if (trimmed.startsWith('/') && !trimmed.startsWith('//') && !trimmed.startsWith('/\\')) {
+			return trimmed;
+		}
+		try {
+			const parsed = new URL(trimmed);
+			if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+				return trimmed;
+			}
+		} catch {}
+		return '/hw-viewer';
+	}
+
+	function safeHttpUrl(raw: unknown): string | null {
+		if (typeof raw !== 'string') return null;
+		const trimmed = raw.trim();
+		if (!trimmed) return null;
+		try {
+			const parsed = new URL(trimmed);
+			if (parsed.protocol === 'http:' || parsed.protocol === 'https:') return parsed.href;
+		} catch {}
+		return null;
+	}
+
 	const repoSlug = $derived.by(() => {
 		if (!repoUrl) return null;
 		const gh = repoUrl.match(/github\.com\/([^/]+)\/([^/#?]+)/i);
-		if (gh) return `${gh[1]}/${gh[2].replace(/\.git$/i, '')}`;
+		if (gh) {
+			return encodeSlugSegments([gh[1], gh[2].replace(/\.git$/i, '')]);
+		}
 		const gl = repoUrl.match(/gitlab\.com\/(.+?)(?:\.git)?(?:[#?]|$)/i);
-		if (gl) return `gitlab.com/${gl[1].replace(/\/$/, '')}`;
+		if (gl) {
+			const parts = gl[1].replace(/\/+$/, '').split('/');
+			const enc = encodeSlugSegments(parts);
+			return enc ? `gitlab.com/${enc}` : null;
+		}
 		const cb = repoUrl.match(/codeberg\.org\/([^/]+)\/([^/#?]+)/i);
-		if (cb) return `codeberg.org/${cb[1]}/${cb[2].replace(/\.git$/i, '')}`;
+		if (cb) {
+			const enc = encodeSlugSegments([cb[1], cb[2].replace(/\.git$/i, '')]);
+			return enc ? `codeberg.org/${enc}` : null;
+		}
 		return null;
+	});
+
+	const cleanViewerBase = $derived(safeViewerBaseUrl(viewerBaseUrl));
+
+	const expectedOrigin = $derived.by(() => {
+		if (typeof window === 'undefined') return null;
+		try {
+			return new URL(cleanViewerBase, window.location.origin).origin;
+		} catch {
+			return null;
+		}
 	});
 
 	const engineUrl = $derived.by(() => {
 		if (!repoSlug) return null;
-		const host = typeof window !== 'undefined' ? window.location.hostname : 'localhost';
-		return `http://${host}:5176/${repoSlug}?embed=1&theme=${initialTheme}`;
+		return `${cleanViewerBase}/${repoSlug}?embed=1&theme=${initialTheme}`;
 	});
 
 	function currentTheme(): 'dark' | 'light' {
@@ -114,15 +174,17 @@
 		return document.documentElement.dataset.theme === 'light' ? 'light' : 'dark';
 	}
 
+	function postToViewer(payload: Record<string, unknown>) {
+		if (!expectedOrigin || !iframeEl?.contentWindow) return;
+		iframeEl.contentWindow.postMessage(payload, expectedOrigin);
+	}
+
 	function syncTheme() {
-		const theme = currentTheme();
-		if (iframeEl?.contentWindow) {
-			iframeEl.contentWindow.postMessage({ type: 'urtk-theme', theme }, '*');
-		}
+		postToViewer({ type: 'urtk-theme', theme: currentTheme() });
 	}
 
 	function sendCmd(cmd: 'toggleRaw' | 'fullscreen' | 'setSidebar', value?: boolean) {
-		iframeEl?.contentWindow?.postMessage({ type: 'urtk-hw-cmd', cmd, value }, '*');
+		postToViewer({ type: 'urtk-hw-cmd', cmd, value });
 	}
 
 	let prevCollapse = 0;
@@ -148,25 +210,23 @@
 		prevFocusId = req.id;
 		const post = () => {
 			if (req.path && !req.xMm && !req.yMm) {
-				iframeEl?.contentWindow?.postMessage({ type: 'urtk-hw-cmd', cmd: 'openFile', path: req.path }, '*');
+				postToViewer({ type: 'urtk-hw-cmd', cmd: 'openFile', path: req.path });
 				return;
 			}
-			iframeEl?.contentWindow?.postMessage(
-				{
-					type: 'urtk-hw-cmd',
-					cmd: 'focusPoint',
-					xMm: req.xMm,
-					yMm: req.yMm,
-					layer: req.layer ?? '',
-					path: req.path ?? '',
-					label: req.label,
-					severity: req.severity
-				},
-				'*'
-			);
+			postToViewer({
+				type: 'urtk-hw-cmd',
+				cmd: 'focusPoint',
+				xMm: req.xMm,
+				yMm: req.yMm,
+				layer: req.layer ?? '',
+				path: req.path ?? '',
+				label: req.label,
+				severity: req.severity
+			});
 		};
 		// Wait briefly for the viewer canvas to become visible after switching from DRC & ERC
-		setTimeout(post, 40);
+		const timer = setTimeout(post, 40);
+		return () => clearTimeout(timer);
 	});
 
 	$effect(() => {
@@ -179,6 +239,9 @@
 		});
 		const onMsg = (e: MessageEvent) => {
 			if (!e.data) return;
+			if (!expectedOrigin || e.origin !== expectedOrigin || e.source !== iframeEl?.contentWindow) {
+				return;
+			}
 			if (e.data.type === 'urtk-hw-selection') {
 				const text = typeof e.data.text === 'string' ? e.data.text : '';
 				if (!text || !e.data.rect || !iframeEl) {
@@ -202,7 +265,7 @@
 				dir: e.data.dir ?? '',
 				path: e.data.path ?? '',
 				fileCount: Number(e.data.fileCount ?? 0),
-				external: e.data.external ?? null,
+				external: safeHttpUrl(e.data.external),
 				site: e.data.site ?? 'GitHub',
 				canRaw: Boolean(e.data.canRaw),
 				raw: Boolean(e.data.raw),
@@ -218,12 +281,11 @@
 		};
 	});
 
-	// Inspect live repo tree from FART API and produce real EDA checks (no fake kicad-cli placeholders)
+	// Inspect live repo tree from FART API (via URTK single-port proxy) and produce real EDA checks
 	$effect(() => {
 		if (!repoSlug || !onLiveChecks) return;
-		const host = typeof window !== 'undefined' ? window.location.hostname : 'localhost';
 		let cancelled = false;
-		fetch(`http://${host}:5176/api/repos/${repoSlug}`)
+		fetch(`${cleanViewerBase}/api/repos/${repoSlug}`)
 			.then((r) => (r.ok ? r.json() : null))
 			.then((data: { files?: { path: string; size?: number }[] } | null) => {
 				if (cancelled || !data?.files) return;
@@ -430,6 +492,7 @@
 				src={engineUrl}
 				title="Hardware file viewer for {repoSlug}"
 				allow="fullscreen; clipboard-write"
+				referrerpolicy="no-referrer"
 				onload={() => {
 					loaded = true;
 					syncTheme();

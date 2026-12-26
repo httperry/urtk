@@ -4,6 +4,7 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use sha2::{Digest, Sha256};
+use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 
 use crate::models::{CommitSummary, DiffFile, DiffLine, FileNode, RepoInspectResponse};
@@ -58,16 +59,23 @@ pub fn repo_cache_dir(base: &Path, repo_url: &str) -> PathBuf {
     base.join("repos").join(&key[..24])
 }
 
-async fn run_git(cwd: Option<&Path>, args: &[&str]) -> Result<Vec<u8>, String> {
+fn build_git_cmd(cwd: Option<&Path>, args: &[&str]) -> Command {
     let mut cmd = Command::new("git");
     cmd.env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .args(["-c", "core.hooksPath=/dev/null", "-c", "protocol.ext.allow=never"])
         .args(args)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     if let Some(dir) = cwd {
         cmd.current_dir(dir);
     }
+    cmd
+}
+
+async fn run_git(cwd: Option<&Path>, args: &[&str]) -> Result<Vec<u8>, String> {
+    let mut cmd = build_git_cmd(cwd, args);
 
     let output = tokio::time::timeout(Duration::from_secs(GIT_TIMEOUT_SECS), cmd.output())
         .await
@@ -79,6 +87,59 @@ async fn run_git(cwd: Option<&Path>, args: &[&str]) -> Result<Vec<u8>, String> {
         return Err(format!("git {:?} failed: {}", args.first().unwrap_or(&""), stderr.trim()));
     }
     Ok(output.stdout)
+}
+
+async fn run_git_capped(cwd: Option<&Path>, args: &[&str], max_bytes: usize) -> Result<Vec<u8>, String> {
+    let mut cmd = build_git_cmd(cwd, args);
+    cmd.kill_on_drop(true);
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("failed to spawn git: {e}"))?;
+
+    let stdout = child.stdout.take().ok_or("failed to capture git stdout")?;
+    let stderr = child.stderr.take();
+
+    let res = tokio::time::timeout(Duration::from_secs(GIT_TIMEOUT_SECS), async {
+        let mut buf = Vec::with_capacity(max_bytes.min(64 * 1024));
+        let mut limited = stdout.take((max_bytes + 1) as u64);
+        let read_res = limited.read_to_end(&mut buf).await;
+
+        let mut err_buf = Vec::new();
+        if let Some(err_pipe) = stderr {
+            let mut limited_err = err_pipe.take(8192);
+            let _ = limited_err.read_to_end(&mut err_buf).await;
+        }
+
+        // If stdout exceeded the cap, stop reading and terminate git instead of buffering unboundedly.
+        let truncated = buf.len() > max_bytes;
+        if truncated {
+            buf.truncate(max_bytes);
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            return Ok(buf);
+        }
+
+        let status = child
+            .wait()
+            .await
+            .map_err(|e| format!("failed waiting for git: {e}"))?;
+        read_res.map_err(|e| format!("failed reading git stdout: {e}"))?;
+
+        if !status.success() {
+            let stderr_text = String::from_utf8_lossy(&err_buf);
+            return Err(format!(
+                "git {:?} failed: {}",
+                args.first().unwrap_or(&""),
+                stderr_text.trim()
+            ));
+        }
+        Ok(buf)
+    })
+    .await
+    .map_err(|_| "git command timed out".to_string())??;
+
+    Ok(res)
 }
 
 pub async fn ensure_cached_repo(cache_root: &Path, repo_url: &str) -> Result<PathBuf, String> {
@@ -95,14 +156,14 @@ pub async fn ensure_cached_repo(cache_root: &Path, repo_url: &str) -> Result<Pat
             .map_err(|e| format!("failed to create cache dir: {e}"))?;
     }
     let dir_str = dir.to_str().ok_or("non-utf8 cache path")?;
-    run_git(None, &["clone", "--bare", "--depth=50", repo_url, dir_str]).await?;
+    run_git(None, &["clone", "--bare", "--depth=50", "--", repo_url, dir_str]).await?;
     Ok(dir)
 }
 
 pub async fn resolve_sha(repo_dir: &Path, requested: Option<&str>) -> Result<String, String> {
     let target = requested.unwrap_or("HEAD");
     validate_ref(target)?;
-    let out = run_git(Some(repo_dir), &["rev-parse", "--verify", target]).await?;
+    let out = run_git(Some(repo_dir), &["rev-parse", "--verify", "--end-of-options", target]).await?;
     Ok(String::from_utf8_lossy(&out).trim().to_string())
 }
 
@@ -207,7 +268,7 @@ pub async fn list_tree_and_hash(
     repo_dir: &Path,
     sha: &str,
 ) -> Result<(Vec<FileNode>, String, Vec<String>, Vec<String>, Vec<String>), String> {
-    let raw = run_git(Some(repo_dir), &["ls-tree", "-r", "-l", sha]).await?;
+    let raw = run_git(Some(repo_dir), &["ls-tree", "-r", "-l", "--end-of-options", sha]).await?;
     let text = String::from_utf8_lossy(&raw);
     let mut builder = TreeBuilder::default();
     let mut hasher = Sha256::new();
@@ -250,13 +311,13 @@ pub async fn read_blob(repo_dir: &Path, sha: &str, path: &str) -> Result<String,
     validate_ref(sha)?;
     validate_rel_path(path)?;
     let spec = format!("{sha}:{path}");
-    let bytes = run_git(Some(repo_dir), &["show", &spec]).await?;
-    let slice = if bytes.len() > MAX_BLOB_BYTES {
-        &bytes[..MAX_BLOB_BYTES]
-    } else {
-        &bytes[..]
-    };
-    Ok(String::from_utf8_lossy(slice).to_string())
+    let bytes = run_git_capped(
+        Some(repo_dir),
+        &["show", "--end-of-options", &spec],
+        MAX_BLOB_BYTES,
+    )
+    .await?;
+    Ok(String::from_utf8_lossy(&bytes).to_string())
 }
 
 pub async fn list_commits(
@@ -273,6 +334,7 @@ pub async fn list_commits(
             &n,
             "--format=%H%x1f%h%x1f%s%x1f%an%x1f%aI",
             sha,
+            "--",
         ],
     )
     .await?;
@@ -395,7 +457,7 @@ fn parse_hunk_header(line: &str) -> Option<(usize, usize)> {
 pub async fn diff_commits(repo_dir: &Path, from_sha: &str, to_sha: &str) -> Result<Vec<DiffFile>, String> {
     validate_ref(from_sha)?;
     validate_ref(to_sha)?;
-    let raw = run_git(Some(repo_dir), &["diff", "--no-color", "-U3", from_sha, to_sha]).await?;
+    let raw = run_git(Some(repo_dir), &["diff", "--no-color", "-U3", from_sha, to_sha, "--"]).await?;
     Ok(parse_unified_diff(&String::from_utf8_lossy(&raw)))
 }
 

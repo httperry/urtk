@@ -1,7 +1,6 @@
-import { store } from '$lib/server/store';
+import { redirect } from '@sveltejs/kit';
 import type { PageServerLoad } from './$types';
 
-export const load: PageServerLoad = async () => {
-	const items = await store.listQueue('second_pass');
-	return { items };
+export const load: PageServerLoad = () => {
+	redirect(307, '/queue?bucket=second_pass');
 };

@@ -1,4 +1,5 @@
 import type { MakerQuery, PastProject, PastProjectsProvider } from '@urtk/types';
+import { getResolvedYswsConfig } from '$lib/server/ysws-config-store';
 import { createpast-projectsProvider } from './past-projects';
 
 function env(name: string): string | undefined {
@@ -6,12 +7,14 @@ function env(name: string): string | undefined {
 }
 
 function getProviders(): PastProjectsProvider[] {
+	const cfg = getResolvedYswsConfig();
 	const raw = (env('PAST_PROJECTS_PROVIDER') ?? 'past-projects').trim().toLowerCase();
 	const names = raw.split(',').map((s) => s.trim()).filter(Boolean);
 	const out: PastProjectsProvider[] = [];
 	for (const name of names) {
-		if (name === 'past-projects') {
-			out.push(createpast-projectsProvider(env('PAST_PROJECTS_BASE_URL') || undefined));
+		if (name === 'past-projects' && cfg.disabledModules?.includes('past-projects') !== true) {
+			const past-projectsUrl = (env('PAST_PROJECTS_BASE_URL') || env('PAST_PROJECTS_API_URL') || '').trim();
+			if (past-projectsUrl) out.push(createpast-projectsProvider(past-projectsUrl));
 		}
 	}
 	return out;

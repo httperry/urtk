@@ -21,6 +21,7 @@
 	let runtime = $state<'docker' | 'podman'>('docker');
 	let allowNetwork = $state(false);
 	let copiedKey = $state<string | null>(null);
+	let copyFailedKey = $state<string | null>(null);
 
 	let repoUrl = $derived(ship.repoUrl ?? '');
 	let spacesInfo = $derived(getSpacesInfo(ship.kind));
@@ -39,11 +40,23 @@
 	let passiveCmd = $derived(repoUrl ? buildPassiveDownloadCommand(repoUrl, ship.repoCommitSha) : '');
 
 	async function copy(text: string, key: string) {
-		await navigator.clipboard.writeText(text);
-		copiedKey = key;
-		setTimeout(() => {
-			if (copiedKey === key) copiedKey = null;
-		}, 1600);
+		try {
+			if (!navigator.clipboard?.writeText) {
+				throw new Error('Clipboard API unavailable');
+			}
+			await navigator.clipboard.writeText(text);
+			copyFailedKey = null;
+			copiedKey = key;
+			setTimeout(() => {
+				if (copiedKey === key) copiedKey = null;
+			}, 1600);
+		} catch {
+			copiedKey = null;
+			copyFailedKey = key;
+			setTimeout(() => {
+				if (copyFailedKey === key) copyFailedKey = null;
+			}, 2000);
+		}
 	}
 </script>
 
@@ -100,7 +113,7 @@
 					<p class="label">Copy &amp; paste inside your Space terminal (user-space only):</p>
 					<pre class="code">{spacesCmd}</pre>
 					<button type="button" class="btn-secondary" onclick={() => copy(spacesCmd, 'spaces')}>
-						{copiedKey === 'spaces' ? 'Copied!' : 'Copy clone command'}
+						{copiedKey === 'spaces' ? 'Copied!' : copyFailedKey === 'spaces' ? 'Copy failed — select manually' : 'Copy clone command'}
 					</button>
 				</div>
 			{:else if mode === 'sandbox'}
@@ -126,7 +139,7 @@
 
 					<pre class="code tall">{sandboxScript}</pre>
 					<button type="button" class="btn-secondary" onclick={() => copy(sandboxScript, 'sandbox')}>
-						{copiedKey === 'sandbox' ? 'Copied script!' : 'Copy sandbox script'}
+						{copiedKey === 'sandbox' ? 'Copied script!' : copyFailedKey === 'sandbox' ? 'Copy failed — select manually' : 'Copy sandbox script'}
 					</button>
 				</div>
 			{:else}
@@ -137,7 +150,7 @@
 					</p>
 					<pre class="code">{passiveCmd}</pre>
 					<button type="button" class="btn-secondary" onclick={() => copy(passiveCmd, 'passive')}>
-						{copiedKey === 'passive' ? 'Copied!' : 'Copy download command'}
+						{copiedKey === 'passive' ? 'Copied!' : copyFailedKey === 'passive' ? 'Copy failed — select manually' : 'Copy download command'}
 					</button>
 				</div>
 			{/if}

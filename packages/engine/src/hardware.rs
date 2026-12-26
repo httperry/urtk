@@ -1,11 +1,15 @@
 use std::path::Path;
 use std::process::Stdio;
-use std::time::Duration;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use tokio::process::Command;
 
 use crate::git::validate_rel_path;
 use crate::models::{BomItem, BomParseResponse, DrcReport, DrcViolation};
+
+const MAX_BOM_ROWS: usize = 5000;
+static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// Parses a simple CSV BOM into structured line items and computes total cost delta.
 pub fn parse_bom_csv(csv: &str, declared_total: Option<f64>) -> BomParseResponse {
@@ -39,7 +43,7 @@ pub fn parse_bom_csv(csv: &str, declared_total: Option<f64>) -> BomParseResponse
     let mut items = Vec::new();
     let mut computed_total = 0.0;
 
-    for line in lines {
+    for line in lines.take(MAX_BOM_ROWS) {
         let cols = split_csv_line(line);
         let get = |idx: Option<usize>| -> Option<String> {
             let v = cols.get(idx?)?.trim();
@@ -131,6 +135,27 @@ pub async fn run_kicad_check(
         };
     }
 
+    let lower_path = file_path.to_ascii_lowercase();
+    let expected_ext = if check == "erc" { ".kicad_sch" } else { ".kicad_pcb" };
+    if !lower_path.ends_with(".kicad_pcb") && !lower_path.ends_with(".kicad_sch") {
+        return DrcReport {
+            tool: "kicad-cli".into(),
+            status: "error".into(),
+            passed: false,
+            errors: 0,
+            warnings: 0,
+            violations: Vec::new(),
+            message: Some("Only .kicad_pcb and .kicad_sch files are supported for KiCad checks".into()),
+        };
+    }
+    let ext = if lower_path.ends_with(".kicad_sch") {
+        ".kicad_sch"
+    } else if lower_path.ends_with(".kicad_pcb") {
+        ".kicad_pcb"
+    } else {
+        expected_ext
+    };
+
     let subcmd = match check {
         "erc" => "sch",
         _ => "pcb",
@@ -159,9 +184,28 @@ pub async fn run_kicad_check(
         };
     }
 
-    let tmp_dir = std::env::temp_dir().join(format!("urtk-kicad-{}-{}", std::process::id(), &commit_sha[..commit_sha.len().min(8)]));
-    let _ = tokio::fs::create_dir_all(&tmp_dir).await;
-    let input_path = tmp_dir.join("input");
+    let nonce = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "urtk-kicad-{}-{}-{nanos}-{nonce}",
+        std::process::id(),
+        &commit_sha[..commit_sha.len().min(8)]
+    ));
+    if tokio::fs::create_dir(&tmp_dir).await.is_err() {
+        return DrcReport {
+            tool: "kicad-cli".into(),
+            status: "error".into(),
+            passed: false,
+            errors: 0,
+            warnings: 0,
+            violations: Vec::new(),
+            message: Some("Failed to allocate temporary workspace for KiCad check".into()),
+        };
+    }
+    let input_path = tmp_dir.join(format!("input{ext}"));
     let report_path = tmp_dir.join("report.json");
 
     let blob = crate::git::read_blob(repo_dir, commit_sha, file_path).await;

@@ -111,14 +111,37 @@ export function toLocalDayBucket(iso: string, tzOffsetMinutes?: number): string 
 	const ms = Date.parse(iso);
 	if (!Number.isFinite(ms)) return '1970-01-01';
 	if (typeof tzOffsetMinutes === 'number' && Number.isFinite(tzOffsetMinutes)) {
+		if (
+			typeof Intl !== 'undefined' &&
+			typeof Intl.DateTimeFormat === 'function' &&
+			new Date().getTimezoneOffset() === tzOffsetMinutes
+		) {
+			try {
+				const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+				if (tz) {
+					const parts = new Intl.DateTimeFormat('en-CA', {
+						timeZone: tz,
+						year: 'numeric',
+						month: '2-digit',
+						day: '2-digit'
+					}).formatToParts(new Date(ms));
+					const y = parts.find((p) => p.type === 'year')?.value;
+					const m = parts.find((p) => p.type === 'month')?.value;
+					const day = parts.find((p) => p.type === 'day')?.value;
+					if (y && m && day) return `${y}-${m}-${day}`;
+				}
+			} catch {
+				// fall through to fixed-offset calculation
+			}
+		}
 		// JS getTimezoneOffset() returns minutes *behind* UTC (e.g. IST = -330)
 		const local = new Date(ms - tzOffsetMinutes * 60_000);
 		return local.toISOString().slice(0, 10);
 	}
 	const d = new Date(ms);
-	const y = d.getFullYear();
-	const m = String(d.getMonth() + 1).padStart(2, '0');
-	const day = String(d.getDate()).padStart(2, '0');
+	const y = d.getUTCFullYear();
+	const m = String(d.getUTCMonth() + 1).padStart(2, '0');
+	const day = String(d.getUTCDate()).padStart(2, '0');
 	return `${y}-${m}-${day}`;
 }
 
@@ -189,10 +212,14 @@ export function scoreQueueItem(
 	if (priorityMatched && activeRule) {
 		reasons.push(activeRule.boostMode === 'pin' ? 'Pinned' : 'Priority');
 	}
-	if (isResub) {
-		const sev = item.returnSeverity;
-		if (sev) reasons.push(RETURN_SEVERITY_META[sev].short);
-		else reasons.push('Resub');
+	if (item.previousStatus === 'rejected') {
+		reasons.push('Prev. rejected');
+	} else if (isResub) {
+		if (item.returnSeverity) {
+			reasons.push(`Resubmission · ${RETURN_SEVERITY_META[item.returnSeverity].short}`);
+		} else {
+			reasons.push('Resubmission');
+		}
 	}
 	if (item.reviewStage === 'first_pass') {
 		reasons.push('2nd pass');

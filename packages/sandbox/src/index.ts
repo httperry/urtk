@@ -13,6 +13,23 @@ export interface SandboxLaunchOptions {
 
 const SAFE_REF = /^[a-zA-Z0-9._/-]+$/;
 
+function validateRepoUrl(url: string): string {
+	const trimmed = url.trim();
+	if (!trimmed || trimmed.startsWith('-') || /\s/.test(trimmed)) {
+		throw new Error('Invalid repository URL');
+	}
+	let parsed: URL;
+	try {
+		parsed = new URL(trimmed);
+	} catch {
+		throw new Error('Invalid repository URL');
+	}
+	if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+		throw new Error('Repository URL must use http:// or https://');
+	}
+	return trimmed;
+}
+
 function shellQuote(value: string): string {
 	return `'${value.replace(/'/g, `'\\''`)}'`;
 }
@@ -29,10 +46,11 @@ function repoNameFromUrl(url: string): string {
  * require cloning manually inside the space terminal.
  */
 export function buildSpacesCommand(repoUrl: string, commitSha?: string): string {
-	const repo = repoNameFromUrl(repoUrl);
-	const lines = [`git clone ${shellQuote(repoUrl)} ${shellQuote(repo)}`, `cd ${shellQuote(repo)}`];
-	if (commitSha && SAFE_REF.test(commitSha)) {
-		lines.push(`git checkout ${shellQuote(commitSha)}`);
+	const safeUrl = validateRepoUrl(repoUrl);
+	const repo = repoNameFromUrl(safeUrl);
+	const lines = [`git clone -- ${shellQuote(safeUrl)} ${shellQuote(repo)}`, `cd -- ${shellQuote(repo)}`];
+	if (commitSha && SAFE_REF.test(commitSha) && !commitSha.startsWith('-')) {
+		lines.push(`git checkout -- ${shellQuote(commitSha)}`);
 	}
 	return lines.join(' && ');
 }
@@ -64,7 +82,8 @@ export function getSpacesInfo(kind: ProjectKind): {
  * untrusted submissions safely without mounting host $HOME, SSH keys, or dotfiles.
  */
 export function buildSandboxedScript(opts: SandboxLaunchOptions): string {
-	const runtime = opts.runtime ?? 'docker';
+	const safeUrl = validateRepoUrl(opts.repoUrl);
+	const runtime = opts.runtime === 'podman' ? 'podman' : 'docker';
 	const memory = opts.memoryLimit ?? '2g';
 	const cpus = opts.cpuLimit ?? '2';
 	const image =
@@ -73,8 +92,11 @@ export function buildSandboxedScript(opts: SandboxLaunchOptions): string {
 			? 'ghcr.io/urtk/reviewer-hardware:latest'
 			: 'ghcr.io/urtk/reviewer-software:latest');
 	const netFlag = opts.allowNetwork ? '--network=bridge' : '--network=none';
-	const safeCommit = opts.commitSha && SAFE_REF.test(opts.commitSha) ? opts.commitSha : 'HEAD';
-	const repo = repoNameFromUrl(opts.repoUrl);
+	const safeCommit =
+		opts.commitSha && SAFE_REF.test(opts.commitSha) && !opts.commitSha.startsWith('-')
+			? opts.commitSha
+			: 'HEAD';
+	const repo = repoNameFromUrl(safeUrl);
 
 	return `#!/usr/bin/env bash
 set -euo pipefail
@@ -96,7 +118,7 @@ ${runtime} run --rm \\
   --memory=512m --cpus=1 \\
   -v "$VOL:/workspace" \\
   alpine/git:latest \\
-  sh -c "git clone --depth=25 ${shellQuote(opts.repoUrl)} /workspace/repo && cd /workspace/repo && git checkout ${shellQuote(safeCommit)}"
+  sh -c "git clone --depth=25 -- ${shellQuote(safeUrl)} /workspace/repo && cd /workspace/repo && git checkout -- ${shellQuote(safeCommit)}"
 
 echo "[2/2] Launching sandbox (${netFlag}, mem=${memory}, cpus=${cpus})..."
 ${runtime} run --rm -it \\
@@ -119,12 +141,14 @@ ${runtime} run --rm -it \\
  * Safe no-Docker fallback for passive hardware inspection (no code execution).
  */
 export function buildPassiveDownloadCommand(repoUrl: string, commitSha?: string): string {
-	const ref = commitSha && SAFE_REF.test(commitSha) ? commitSha : 'HEAD';
-	const repo = repoNameFromUrl(repoUrl);
+	const safeUrl = validateRepoUrl(repoUrl);
+	const ref =
+		commitSha && SAFE_REF.test(commitSha) && !commitSha.startsWith('-') ? commitSha : 'HEAD';
+	const repo = repoNameFromUrl(safeUrl);
 	return [
 		`DIR=$(mktemp -d -t urtk-${repo}-XXXXXX)`,
-		`git clone --depth=10 ${shellQuote(repoUrl)} "$DIR/repo"`,
-		`git -C "$DIR/repo" checkout ${shellQuote(ref)}`,
+		`git clone --depth=10 -- ${shellQuote(safeUrl)} "$DIR/repo"`,
+		`git -C "$DIR/repo" checkout -- ${shellQuote(ref)}`,
 		`echo "Downloaded passive files to: $DIR/repo (no scripts executed)"`
 	].join(' && ');
 }

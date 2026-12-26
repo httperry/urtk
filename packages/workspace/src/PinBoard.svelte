@@ -26,6 +26,7 @@
 		textureUrl = '',
 		editingPinId = null,
 		wide = false,
+		enterBehavior = 'save',
 		onRemove,
 		onUpdateNote,
 		onEndEdit,
@@ -35,14 +36,33 @@
 		textureUrl?: string;
 		editingPinId?: string | null;
 		wide?: boolean;
+		enterBehavior?: 'save' | 'newline';
 		onRemove: (id: string) => void;
 		onUpdateNote: (id: string, note: string) => void;
 		onEndEdit?: () => void;
 		onJump: (sourceTab: string, quote: string) => void;
 	} = $props();
 
+	function safeTextureUrl(raw: string): string {
+		const trimmed = (raw ?? '').trim();
+		if (!trimmed) return '';
+		if (/['"()\\;\s]/.test(trimmed)) return '';
+		if (trimmed.startsWith('/') && !trimmed.startsWith('//') && !trimmed.startsWith('/\\')) {
+			return trimmed;
+		}
+		try {
+			const u = new URL(trimmed);
+			if (u.protocol === 'http:' || u.protocol === 'https:') return trimmed;
+		} catch {}
+		return '';
+	}
+
+	let validTextureUrl = $derived(safeTextureUrl(textureUrl));
 	let localEditId = $state<string | null>(null);
-	let activeEditId = $derived(localEditId ?? editingPinId);
+	let dismissedPropEditId = $state<string | null>(null);
+	let activeEditId = $derived(
+		localEditId ?? (editingPinId && editingPinId !== dismissedPropEditId ? editingPinId : null)
+	);
 
 	function autoFocus(node: HTMLTextAreaElement) {
 		requestAnimationFrame(() => {
@@ -59,6 +79,7 @@
 
 	function finishEdit() {
 		window.getSelection()?.removeAllRanges();
+		if (editingPinId) dismissedPropEditId = editingPinId;
 		localEditId = null;
 		onEndEdit?.();
 	}
@@ -67,9 +88,9 @@
 <!-- Corkboard texture (swappable via textureUrl prop) with green felt fallback -->
 <div
 	class="felt-board"
-	class:has-texture={Boolean(textureUrl)}
+	class:has-texture={Boolean(validTextureUrl)}
 	class:is-wide={wide}
-	style={textureUrl ? `--custom-felt: url('${textureUrl}')` : ''}
+	style={validTextureUrl ? `--custom-felt: url('${validTextureUrl}')` : ''}
 >
 	{#if pins.length === 0}
 		<div class="empty-note">
@@ -127,11 +148,16 @@
 						<textarea
 							use:autoFocus
 							rows="2"
-							placeholder="Add a note… (Enter to save, Shift+Enter for new line)"
+							placeholder={enterBehavior === 'newline'
+								? 'Add a note… (Enter for new line, Ctrl/Cmd+Enter to save)'
+								: 'Add a note… (Enter to save, Shift+Enter for new line)'}
 							value={pin.note}
 							oninput={(e) => onUpdateNote(pin.id, (e.currentTarget as HTMLTextAreaElement).value)}
 							onkeydown={(e) => {
-								if (e.key === 'Enter' && !e.shiftKey) {
+								if (
+									(enterBehavior === 'save' && e.key === 'Enter' && !e.shiftKey) ||
+									(enterBehavior === 'newline' && e.key === 'Enter' && (e.metaKey || e.ctrlKey))
+								) {
 									e.preventDefault();
 									finishEdit();
 								} else if (e.key === 'Escape') {

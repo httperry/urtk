@@ -5,24 +5,36 @@
 	let {
 		hours,
 		approvedHours,
-		compact = false
+		compact = false,
+		trackerColors,
+		enabledTrackers
 	}: {
 		hours?: HoursSummary;
 		approvedHours?: number;
 		compact?: boolean;
+		trackerColors?: Record<string, string>;
+		enabledTrackers?: string[];
 	} = $props();
 
-	const SEG_COLORS: Record<string, string> = {
+	const DEFAULT_SEG_COLORS: Record<string, string> = {
 		journal: '#f59e0b',
-		code-tracker: '#3b82f6',
+		code-tracker: '#ec4899',
+		external-tracker: '#3b82f6',
 		lapses: '#10b981',
 		wakatime: '#8b5cf6',
 		other: '#94a3b8'
 	};
 
-	let segments = $derived(hours?.breakdown ?? []);
+	let segColors = $derived({ ...DEFAULT_SEG_COLORS, ...(trackerColors ?? {}) });
+	let segments = $derived.by(() => {
+		const raw = hours?.breakdown ?? [];
+		if (!enabledTrackers) return raw;
+		const allowed = new Set(enabledTrackers);
+		return raw.filter((s) => allowed.has(s.kind ?? 'other'));
+	});
+	let hasBreakdown = $derived((hours?.breakdown?.length ?? 0) > 0);
 	let total = $derived(
-		segments.length > 0
+		hasBreakdown
 			? segments.reduce((s, x) => s + x.hours, 0)
 			: (hours?.rawHours ?? 0)
 	);
@@ -48,11 +60,11 @@
 				{@const pct = total > 0 ? (seg.hours / total) * 100 : 0}
 				<div
 					class="bar-seg"
-					style="width: {pct}%; background: {SEG_COLORS[seg.kind ?? 'other'] ?? '#94a3b8'}"
+					style="width: {pct}%; background: {segColors[seg.kind ?? 'other'] ?? '#94a3b8'}"
 					title="{seg.label}: {formatHours(seg.hours)} ({Math.round(pct)}%)"
 				></div>
 			{/each}
-		{:else}
+		{:else if total > 0}
 			<div class="bar-seg" style="width: 100%; background: var(--color-fg-muted)"></div>
 		{/if}
 
@@ -67,8 +79,11 @@
 			<ul class="legend">
 				{#each segments as seg (seg.label)}
 					<li title={seg.note ?? undefined}>
-						<span class="swatch" style="background: {SEG_COLORS[seg.kind ?? 'other'] ?? '#94a3b8'}"></span>
+						<span class="swatch" style="background: {segColors[seg.kind ?? 'other'] ?? '#94a3b8'}"></span>
 						<span class="leg-name">{seg.label}</span>
+						{#if seg.aiHours !== undefined && seg.aiHours > 0}
+							<span class="leg-ai num">{formatHours(seg.aiHours)} AI</span>
+						{/if}
 						<span class="leg-val num">{formatHours(seg.hours)}</span>
 					</li>
 				{/each}
@@ -196,5 +211,18 @@
 		font-weight: 600;
 		color: var(--color-fg-2);
 		white-space: nowrap;
+	}
+	.leg-ai {
+		font-size: 10px;
+		font-weight: 600;
+		padding: 1px 5px;
+		border-radius: var(--r-pill);
+		background: color-mix(in srgb, #3b82f6 12%, var(--color-surface-2));
+		color: #2563eb;
+		white-space: nowrap;
+	}
+	:global([data-theme='dark']) .leg-ai {
+		background: color-mix(in srgb, #3b82f6 20%, var(--color-surface-2));
+		color: #93c5fd;
 	}
 </style>

@@ -375,7 +375,8 @@ export function parseBomCsv(rawInput: string, overrides?: BomColumnMap): BomPars
 		if (!partVal) continue;
 
 		const qtyRaw = get('quantity');
-		const qtyParsed = qtyRaw ? Number.parseInt(qtyRaw.replace(/[^\d]/g, ''), 10) : 1;
+		const qtyCleaned = qtyRaw ? qtyRaw.replace(/[,\s]/g, '').trim() : '';
+		const qtyParsed = qtyCleaned ? Number.parseFloat(qtyCleaned) : 1;
 		const quantity = Number.isFinite(qtyParsed) && qtyParsed > 0 ? qtyParsed : 1;
 
 		let unitPrice = parseNumber(get('unitPrice'));

@@ -157,8 +157,37 @@ export interface PastProjectsProvider {
 export interface HoursSegment {
 	label: string;
 	hours: number;
-	kind?: 'journal' | 'code-tracker' | 'lapses' | 'wakatime' | 'other';
+	kind?: 'journal' | 'code-tracker' | 'external-tracker' | 'lapses' | 'wakatime' | 'other' | (string & {});
 	note?: string;
+	/** Optional AI-assisted portion in hours (e.g. from external-tracker). */
+	aiHours?: number;
+	/** Optional human-authored portion in hours. */
+	humanHours?: number;
+}
+
+export type TimeTrackerCapability =
+	| 'coding_time'
+	| 'ai_time'
+	| 'timelapse'
+	| 'sessions'
+	| 'heartbeats'
+	| 'languages'
+	| 'editors'
+	| 'projects'
+	| 'manual_journal';
+
+/** Normalized summary shape shared by code-tracker, external-tracker, Lapse, and custom trackers. */
+export interface TimeTrackerSummary {
+	trackerId: string;
+	label: string;
+	totalHours: number;
+	humanHours?: number;
+	aiHours?: number;
+	sessionCount?: number;
+	externalUrl?: string;
+	evidenceUrls?: Array<{ label: string; url: string }>;
+	breakdown?: Array<{ label: string; hours: number; pct?: number }>;
+	meta?: Record<string, unknown>;
 }
 
 export interface HoursSummary {
@@ -300,9 +329,11 @@ export interface ReviewDecision {
 export interface QueueItem {
 	id: string;
 	projectName: string;
+	projectDescription?: string;
 	makerName: string;
 	makerAvatarUrl?: string;
 	coverImageUrl?: string;
+	hoursLogged?: number;
 	kind: ProjectKind;
 	tier?: number;
 	shipType: 'new' | 'update' | 'resubmission';
@@ -316,6 +347,7 @@ export interface QueueItem {
 	returnSeverity?: ReturnSeverity;
 	previousReviewerId?: string;
 	previousReviewerName?: string;
+	previousStatus?: string;
 	isExpressResub?: boolean;
 	isExpressOverflow?: boolean;
 	dayBucket?: string;
@@ -328,6 +360,7 @@ export interface QueueItem {
 	slaBreached?: boolean;
 	priorityMatched?: boolean;
 	claimedBy?: string;
+	claimedByAvatarUrl?: string;
 	priorityForYou?: boolean;
 	flagCount: number;
 	highFlagCount: number;
