@@ -36,7 +36,16 @@ export const POST: RequestHandler = async ({ params, request, cookies }) => {
 		return json({ error: 'target must be "first_pass" or "second_pass"' }, { status: 400 });
 	}
 
-	const result = await store.reopenShip(params.id, target);
+	const result = await store.reopenShip(
+		params.id,
+		target,
+		reviewer
+			? {
+					userId: reviewer.numericUserId || undefined,
+					slackId: reviewer.slackId
+				}
+			: undefined
+	);
 	if (result === 'not_found') {
 		return json({ error: 'Ship not found' }, { status: 404 });
 	}

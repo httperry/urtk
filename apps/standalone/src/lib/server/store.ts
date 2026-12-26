@@ -22,6 +22,7 @@ import {
 	gethostShipMakerIdentity,
 	ishostConfigured,
 	listhostQueue,
+	reopenhostShip,
 	resolvehostFlag,
 	submithostDecision,
 	hostShipExists,
@@ -528,9 +529,13 @@ class ReviewStore {
 		return true;
 	}
 
-	async reopenShip(shipId: string, target: 'first_pass' | 'second_pass'): Promise<'ok' | 'not_found' | 'unsupported'> {
+	async reopenShip(
+		shipId: string,
+		target: 'first_pass' | 'second_pass',
+		actor?: { userId?: number; slackId?: string }
+	): Promise<'ok' | 'not_found' | 'unsupported'> {
 		if (ishostConfigured()) {
-			return 'unsupported';
+			return reopenhostShip(shipId, target, actor);
 		}
 		if (!this.shouldUseMock()) return 'not_found';
 		await this.ensureSeeded();
