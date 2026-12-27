@@ -2,7 +2,7 @@
 	import { goto, invalidateAll } from '$app/navigation';
 	import { onMount, untrack } from 'svelte';
 	import type { ShipSnapshot } from '@urtk/types';
-	import { ReviewWorkspace } from '@urtk/workspace';
+	import { clearReviewDraft, ReviewWorkspace } from '@urtk/workspace';
 	import TimeTrackerTab from '$lib/components/TimeTrackerTab.svelte';
 	import { createHttpAdapter } from '$lib/http-adapter';
 	import { safeHref } from '$lib/safe-url';
@@ -160,6 +160,7 @@
 				reopenError = payload.error ?? 'Could not reopen this review';
 				return;
 			}
+			clearReviewDraft(data.draftScopeKey, shipId);
 			reopenOpen = false;
 			await goto(target === 'second_pass' ? '/queue?bucket=second_pass' : '/queue');
 		} catch {
@@ -199,7 +200,7 @@
 
 {#snippet readonlyHeaderAction(ship: ShipSnapshot)}
 	{#if editing}
-		<div class="ro-menu-wrap">
+		<div class="ro-menu-wrap" data-tour="ro-reopen">
 			{#if data.canReopen}
 				<button
 					type="button"
@@ -268,7 +269,7 @@
 			</button>
 		</div>
 	{:else if data.canReopen || data.canEdit}
-		<div class="ro-menu-wrap">
+		<div class="ro-menu-wrap" data-tour="ro-reopen">
 			<button
 				type="button"
 				class="ro-action-btn"
@@ -350,6 +351,7 @@
 	initialShipId={data.shipId}
 	reviewerName={data.reviewerName}
 	reviewerAvatarUrl={data.reviewerAvatarUrl}
+	draftScopeKey={data.draftScopeKey}
 	{sidebarTabs}
 	{bottomTabs}
 	{customTabContent}

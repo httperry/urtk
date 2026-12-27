@@ -165,6 +165,7 @@
 	reviewerRole={data.isElevated ? 'second_pass' : 'first_pass'}
 	reviewerName={data.reviewerName}
 	reviewerAvatarUrl={data.reviewerAvatarUrl}
+	draftScopeKey={data.draftScopeKey}
 	{sidebarTabs}
 	{bottomTabs}
 	{customTabContent}

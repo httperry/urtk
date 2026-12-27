@@ -18,6 +18,7 @@
 		formatShortcutDisplay,
 		loadPreferences,
 		normalizeKeyboardEvent,
+		resetAllTours,
 		resetPreferences,
 		savePreferences,
 		type CompletedDayOrder,
@@ -468,7 +469,7 @@
 			</div>
 
 			<!-- Subsections (Account is opened via the top ghost profile button) -->
-			<nav class="st-nav-list" aria-label="Settings sections">
+			<nav class="st-nav-list" data-tour="st-nav" aria-label="Settings sections">
 				{#if trimmedQuery}
 					<div class="st-search-meta">
 						{matchingSettings.length} {matchingSettings.length === 1 ? 'setting' : 'settings'} found
@@ -1076,10 +1077,28 @@
 							<div class="st-row">
 								<div class="st-row-copy">
 									<strong>Toolkit walkthrough</strong>
-									<span>Step-by-step onboarding flow for first-pass and second-pass reviewers</span>
+									<span>Interactive spotlight tour across Overview, Queue, and Review</span>
 								</div>
-								<span class="st-pill">Coming soon</span>
+								<button
+									type="button"
+									class="st-btn-ghost"
+									onclick={() => {
+										resetAllTours();
+										void goto('/');
+									}}
+								>
+									Replay tour
+								</button>
 							</div>
+							{#if isElevated}
+								<a class="st-row st-row-link" href="/onboarding">
+									<div class="st-row-copy">
+										<strong>Organizer setup wizard</strong>
+										<span>Re-run connector health check, branding, policy defaults, and checklist starter</span>
+									</div>
+									<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
+								</a>
+							{/if}
 							<a class="st-row st-row-link" href="/docs">
 								<div class="st-row-copy">
 									<strong>Documentation</strong>

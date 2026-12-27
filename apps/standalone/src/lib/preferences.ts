@@ -32,6 +32,8 @@ export interface UserPreferences {
 	queueDefaultSort: QueueDefaultSort;
 	completedDayOrder: CompletedDayOrder;
 	overviewDefaultRange: OverviewRangePref;
+	/** In-page reviewer spotlight tours dismissed or completed on this device. */
+	completedTours: string[];
 	shortcuts: Record<string, string>;
 }
 
@@ -213,6 +215,7 @@ export const DEFAULT_PREFERENCES: UserPreferences = {
 	queueDefaultSort: 'smart',
 	completedDayOrder: 'newest',
 	overviewDefaultRange: '30',
+	completedTours: [],
 	shortcuts: { ...DEFAULT_SHORTCUT_MAP }
 };
 
@@ -273,6 +276,9 @@ export function loadPreferences(): UserPreferences {
 				parsed.theme === 'light' || parsed.theme === 'dark' || parsed.theme === 'auto'
 					? parsed.theme
 					: (savedTheme ?? DEFAULT_PREFERENCES.theme),
+			completedTours: Array.isArray(parsed.completedTours)
+				? parsed.completedTours.filter((t): t is string => typeof t === 'string')
+				: [],
 			shortcuts: {
 				...DEFAULT_SHORTCUT_MAP,
 				...(parsed.shortcuts ?? {})
@@ -316,10 +322,70 @@ export function savePreferences(prefs: UserPreferences): void {
 export function resetPreferences(): UserPreferences {
 	const fresh: UserPreferences = {
 		...DEFAULT_PREFERENCES,
+		completedTours: [],
 		shortcuts: { ...DEFAULT_SHORTCUT_MAP }
 	};
 	savePreferences(fresh);
 	return fresh;
+}
+
+export function markTourCompleted(tourId: string): UserPreferences {
+	const prefs = loadPreferences();
+	const next: UserPreferences = prefs.completedTours.includes(tourId)
+		? prefs
+		: {
+				...prefs,
+				completedTours: [...prefs.completedTours, tourId]
+			};
+	if (next !== prefs) savePreferences(next);
+	if (typeof fetch !== 'undefined') {
+		void fetch('/api/onboarding', {
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({ tourId })
+		}).catch(() => {});
+	}
+	return next;
+}
+
+export function syncCompletedToursFromServer(serverIds: string[]): string[] {
+	const prefs = loadPreferences();
+	const localSet = new Set(prefs.completedTours);
+	const serverSet = new Set(serverIds.filter((id) => typeof id === 'string' && id.length > 0));
+	const union = [...new Set([...localSet, ...serverSet])];
+
+	if (union.length > localSet.size) {
+		savePreferences({ ...prefs, completedTours: union });
+	}
+	const missingOnServer = [...localSet].filter((id) => !serverSet.has(id));
+	if (missingOnServer.length > 0 && typeof fetch !== 'undefined') {
+		void fetch('/api/onboarding', {
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({ completedTours: missingOnServer })
+		}).catch(() => {});
+	}
+	return union;
+}
+
+export function resetAllTours(): UserPreferences {
+	const prefs = loadPreferences();
+	const next: UserPreferences = {
+		...prefs,
+		completedTours: []
+	};
+	savePreferences(next);
+	if (typeof fetch !== 'undefined') {
+		void fetch('/api/onboarding', {
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({ action: 'reset' })
+		}).catch(() => {});
+	}
+	if (typeof window !== 'undefined') {
+		window.dispatchEvent(new CustomEvent('urtk-start-tour'));
+	}
+	return next;
 }
 
 export function formatShortcutDisplay(keys: string): string {

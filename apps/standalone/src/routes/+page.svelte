@@ -577,7 +577,7 @@
 								ariaLabel="Preview dashboard role"
 							/>
 						{/if}
-						<a class="ov-btn-primary t-press" href="/queue">
+						<a class="ov-btn-primary t-press" data-tour="ov-open-queue" href="/queue">
 							<span>Open Queue</span>
 							<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg>
 						</a>
@@ -588,6 +588,7 @@
 				{#if visibleKpis.length > 0}
 					<section
 						class="ov-kpi-grid"
+						data-tour="ov-kpis"
 						aria-label="Key metrics"
 						style:grid-template-columns={visibleKpis.length === 4 ? undefined : `repeat(${Math.min(visibleKpis.length, 4)}, minmax(0, 1fr))`}
 					>

@@ -27,7 +27,8 @@ function decodeDataUrl(dataUrl: string, allowedMimes: Set<string>): { mime: stri
 }
 
 export const GET: RequestHandler = async ({ params, request }) => {
-	const { branding } = getResolvedYswsConfig();
+	const resolved = getResolvedYswsConfig();
+	const { branding } = resolved;
 	let decoded: { mime: string; bytes: Buffer } | null = null;
 
 	if (params.kind === 'icon' && branding.iconDataUrl) {
@@ -36,6 +37,12 @@ export const GET: RequestHandler = async ({ params, request }) => {
 		decoded = decodeDataUrl(branding.wordmarkDataUrl, ALLOWED_IMAGE_MIMES);
 	} else if (params.kind === 'font' && branding.fontDataUrl) {
 		decoded = decodeDataUrl(branding.fontDataUrl, ALLOWED_FONT_MIMES);
+	} else if (params.kind.startsWith('tour-')) {
+		const stepId = params.kind.slice(5);
+		const step = resolved.onboarding?.reviewerSteps?.find((s) => s.id === stepId);
+		if (step?.imageUrl) {
+			decoded = decodeDataUrl(step.imageUrl, ALLOWED_IMAGE_MIMES);
+		}
 	} else {
 		return new Response('Not Found', { status: 404 });
 	}

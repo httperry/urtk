@@ -38,6 +38,7 @@ export const load: PageServerLoad = async ({ params, locals }) => {
 		},
 		reviewerName: reviewer?.name ?? 'You',
 		reviewerAvatarUrl: reviewer?.avatarUrl,
+		draftScopeKey: (reviewer?.userId || reviewer?.slackId || reviewer?.email || reviewer?.name || 'anon').toLowerCase(),
 		yswsConfig: getYswsConfigOverrideForSsr(),
 		isElevated,
 		secondPassMode: found.ship.stage === 'second_pass' && isElevated,

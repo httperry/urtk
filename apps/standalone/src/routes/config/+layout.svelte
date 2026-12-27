@@ -114,7 +114,8 @@
 			},
 			timeTrackers: { replace: cfg.timeTrackers },
 			disabledModules: cfg.disabledModules ?? [],
-			customModules: cfg.customModules ?? []
+			customModules: cfg.customModules ?? [],
+			...(cfg.onboarding ? { onboarding: cfg.onboarding } : {})
 		};
 	}
 
@@ -1151,6 +1152,11 @@
 			</nav>
 
 			<div class="cf-sidebar-foot">
+				<a class="cf-foot-link" href="/onboarding">
+					<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/></svg>
+					<span>Setup wizard</span>
+					<svg class="cf-foot-chev" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
+				</a>
 				<a class="cf-foot-link" href="/settings">
 					<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 20c0-4 3.6-7 8-7s8 3 8 7"/></svg>
 					<span>Personal Settings</span>
@@ -1514,6 +1520,32 @@
 									checked={draft.review.preventSelfReview}
 									ariaLabel="Prevent self-review"
 									onchange={(next) => (draft.review.preventSelfReview = next)}
+								/>
+							</div>
+							<div class="cf-row">
+								<div class="cf-row-copy">
+									<strong>Enable reviewer onboarding tour</strong>
+									<span>Auto-show walkthrough tips once per page for reviewers across this program</span>
+								</div>
+								<DragToggle
+									checked={draft.onboarding?.enabled ?? true}
+									ariaLabel="Enable reviewer onboarding tour"
+									onchange={(next) => {
+										draft.onboarding = { ...(draft.onboarding ?? {}), enabled: next };
+									}}
+								/>
+							</div>
+							<div class="cf-row">
+								<div class="cf-row-copy">
+									<strong>Allow reviewers to skip onboarding</strong>
+									<span>When disabled, reviewers must step through the tour before using shortcuts or closing it</span>
+								</div>
+								<DragToggle
+									checked={draft.onboarding?.allowSkip ?? true}
+									ariaLabel="Allow reviewers to skip onboarding"
+									onchange={(next) => {
+										draft.onboarding = { ...(draft.onboarding ?? {}), allowSkip: next };
+									}}
 								/>
 							</div>
 						</div>

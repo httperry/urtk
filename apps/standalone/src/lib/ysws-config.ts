@@ -285,6 +285,38 @@ export interface YswsCustomModule {
 	tabLabel?: string;
 }
 
+export type YswsTourPageId = 'overview' | 'queue' | 'review' | 'completed' | 'completed_review';
+export type YswsTourAudience = 'all' | 'first_pass' | 'elevated';
+
+export interface YswsReviewerTourStep {
+	id: string;
+	page: YswsTourPageId;
+	title: string;
+	body: string;
+	/** Optional safe https:// URL, relative /path, or uploaded PNG/JPEG/WEBP data URL. */
+	imageUrl?: string;
+	/** Optional alt text for the step image. */
+	imageAlt?: string;
+	/** Optional [data-tour="..."] selector; omit/empty for a centered card. */
+	selector?: string;
+	/** Optional keyboard shortcut badge (e.g. "Alt + 1..7"). */
+	kbd?: string;
+	/** Optional role filter so elevated/first-pass reviewers see relevant steps. */
+	audience?: YswsTourAudience;
+	placement?: 'top' | 'bottom' | 'left' | 'right';
+	order: number;
+}
+
+export interface YswsOnboardingConfig {
+	completed?: boolean;
+	completedAt?: string;
+	/** Program-wide toggle: auto-show interactive reviewer tours (defaults to true). */
+	enabled?: boolean;
+	/** Program-wide toggle: allow reviewers to skip or close the tour early (defaults to true). */
+	allowSkip?: boolean;
+	reviewerSteps?: YswsReviewerTourStep[];
+}
+
 export interface YswsConfig {
 	/** Optional YSWS display identifier. */
 	id: string;
@@ -318,6 +350,8 @@ export interface YswsConfig {
 	disabledModules?: string[];
 	/** Custom sandboxed iframe tab or external link modules registered by the YSWS. */
 	customModules?: YswsCustomModule[];
+	/** Organizer setup wizard state & custom reviewer walkthrough steps. */
+	onboarding?: YswsOnboardingConfig;
 }
 
 /** Collection-level patch helper supporting hide, reorder, relabel, and custom additions. */
@@ -365,6 +399,7 @@ export interface YswsConfigOverride {
 	timeTrackers?: YswsCollectionOverride<YswsTimeTrackerConfig>;
 	disabledModules?: string[];
 	customModules?: YswsCustomModule[];
+	onboarding?: YswsOnboardingConfig;
 }
 
 export const DEFAULT_YSWS_CONFIG: YswsConfig = {
@@ -568,6 +603,15 @@ export const DEFAULT_YSWS_CONFIG: YswsConfig = {
 				keywords: ['config', 'program', 'ysws', 'tabs', 'trackers', 'checklist', 'rubric', 'admin', 'poc'],
 				visible: true,
 				order: 90
+			},
+			{
+				id: 'page-onboarding',
+				label: 'Setup Wizard',
+				description: 'Guided organizer setup for branding, policy defaults, checklist, and health checks',
+				href: '/onboarding',
+				keywords: ['onboarding', 'setup', 'wizard', 'getting started', 'quickstart', 'tour'],
+				visible: true,
+				order: 95
 			}
 		]
 	},
@@ -728,7 +772,26 @@ export function resolveYswsConfig(override?: YswsConfigOverride): YswsConfig {
 			: [],
 		customModules: Array.isArray(override.customModules)
 			? override.customModules.map((m) => ({ ...m }))
-			: []
+			: [],
+		...(override.onboarding
+			? {
+					onboarding: {
+						...(override.onboarding.completed !== undefined
+							? { completed: override.onboarding.completed }
+							: {}),
+						...(override.onboarding.completedAt
+							? { completedAt: override.onboarding.completedAt }
+							: {}),
+						enabled: override.onboarding.enabled ?? true,
+						allowSkip: override.onboarding.allowSkip ?? true,
+						...(Array.isArray(override.onboarding.reviewerSteps)
+							? {
+									reviewerSteps: override.onboarding.reviewerSteps.map((s) => ({ ...s }))
+								}
+							: {})
+					}
+				}
+			: {})
 	};
 }
 

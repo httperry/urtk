@@ -1,7 +1,16 @@
 import { error } from '@sveltejs/kit';
 import type { LayoutServerLoad } from './$types';
 import { hasAnyReviewerRole } from '$lib/server/auth';
-import { getBrandingForSsr, getResolvedYswsConfig } from '$lib/server/ysws-config-store';
+import {
+	getReviewerCompletedTours,
+	getReviewerOnboardingKey
+} from '$lib/server/onboarding-state-store';
+import {
+	canManageProgramConfig,
+	getBrandingForSsr,
+	getOnboardingForSsr,
+	getResolvedYswsConfig
+} from '$lib/server/ysws-config-store';
 
 export const load: LayoutServerLoad = async ({ locals }) => {
 	const reviewer = locals.reviewer;
@@ -16,9 +25,14 @@ export const load: LayoutServerLoad = async ({ locals }) => {
 	}
 
 	const cfg = getResolvedYswsConfig();
+	const isElevatedReviewer = locals.isMockDev || canManageProgramConfig(reviewer?.roles ?? []);
+	const reviewerKey = getReviewerOnboardingKey(reviewer, locals.isMockDev);
 	return {
 		isReviewer: true,
+		isElevatedReviewer,
 		yswsBranding: getBrandingForSsr(),
-		yswsSearch: cfg.search
+		yswsSearch: cfg.search,
+		yswsOnboarding: getOnboardingForSsr(),
+		serverCompletedTours: getReviewerCompletedTours(reviewerKey)
 	};
 };

@@ -449,7 +449,7 @@
 						<p class="c-head-sub">Grouped by date · ordered by finish time · approved requires 2nd pass</p>
 					</div>
 
-					<div class="c-kpi-strip" aria-label="Completed review totals">
+					<div class="c-kpi-strip" data-tour="c-kpis" aria-label="Completed review totals">
 						<button
 							type="button"
 							class="c-kpi-cell tone-returned t-press"
@@ -501,7 +501,7 @@
 				</div>
 
 				<!-- Click-and-drag PillSwitcher tabs + compact filter controls -->
-				<div class="c-toolbar">
+				<div class="c-toolbar" data-tour="c-toolbar">
 					<PillSwitcher options={STATUS_TABS} bind:value={statusFilter} ariaLabel="Filter by review status" />
 
 					<div class="c-toolbar-right">
@@ -1164,18 +1164,25 @@
 		align-items: center;
 	}
 	.c-select-wrap select {
+		-webkit-appearance: none;
+		-moz-appearance: none;
 		appearance: none;
+		background-image: none;
+		line-height: 1;
 		height: 34px;
 		padding: 0 26px 0 11px;
 		border-radius: var(--r-pill);
 		border: 1px solid var(--color-frame-border);
-		background: var(--color-surface);
+		background-color: var(--color-surface);
 		color: var(--color-fg);
 		font-family: var(--font-sans);
 		font-size: 12px;
 		font-weight: 500;
 		box-shadow: var(--shadow-xs);
 		cursor: pointer;
+	}
+	.c-select-wrap select::-ms-expand {
+		display: none;
 	}
 	.c-select-wrap.is-compact select {
 		height: 28px;
@@ -1184,6 +1191,8 @@
 	.c-caret {
 		position: absolute;
 		right: 9px;
+		top: 50%;
+		transform: translateY(-50%);
 		color: var(--color-fg-faint);
 		pointer-events: none;
 	}

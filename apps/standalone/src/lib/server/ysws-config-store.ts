@@ -83,13 +83,36 @@ export function getResolvedYswsConfig(): YswsConfig {
 	return resolveYswsConfig(savedOverride ?? undefined);
 }
 
-function assetUrlIfData(kind: 'icon' | 'wordmark' | 'font', raw?: string): string | undefined {
+function assetUrlIfData(kind: string, raw?: string): string | undefined {
 	if (!raw) return undefined;
 	if (raw.startsWith('data:')) {
 		const ver = createHash('sha256').update(raw).digest('base64url').slice(0, 10);
-		return `/api/config/asset/${kind}?v=${ver}`;
+		return `/api/config/asset/${encodeURIComponent(kind)}?v=${ver}`;
 	}
 	return raw;
+}
+
+/**
+ * Returns onboarding metadata with inline uploaded tour images replaced by
+ * immutable cached `/api/config/asset/tour-<id>` URLs so SSR stays lightweight.
+ */
+export function getOnboardingForSsr(): YswsConfig['onboarding'] {
+	const { onboarding } = getResolvedYswsConfig();
+	if (!onboarding) return undefined;
+	return {
+		...(onboarding.completed !== undefined ? { completed: onboarding.completed } : {}),
+		...(onboarding.completedAt ? { completedAt: onboarding.completedAt } : {}),
+		enabled: onboarding.enabled ?? true,
+		allowSkip: onboarding.allowSkip ?? true,
+		...(Array.isArray(onboarding.reviewerSteps)
+			? {
+					reviewerSteps: onboarding.reviewerSteps.map((step) => ({
+						...step,
+						imageUrl: assetUrlIfData(`tour-${step.id}`, step.imageUrl)
+					}))
+				}
+			: {})
+	};
 }
 
 /**
@@ -111,9 +134,11 @@ export function getBrandingForSsr(): YswsConfig['branding'] {
 export function getYswsConfigOverrideForSsr(): YswsConfigOverride | undefined {
 	ensureLoaded();
 	if (!savedOverride) return undefined;
+	const onboarding = getOnboardingForSsr();
 	return {
 		...savedOverride,
-		branding: getBrandingForSsr()
+		branding: getBrandingForSsr(),
+		...(onboarding ? { onboarding } : {})
 	};
 }
 

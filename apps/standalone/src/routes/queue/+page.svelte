@@ -663,7 +663,9 @@
 						<div class="q-title-row">
 							<h1>Review Queue</h1>
 							{#if isElevatedViewer}
-								<PillSwitcher options={PASS_TABS} bind:value={queuePass} ariaLabel="Review pass queue" />
+								<div data-tour="q-pass-switcher">
+									<PillSwitcher options={PASS_TABS} bind:value={queuePass} ariaLabel="Review pass queue" />
+								</div>
 							{/if}
 						</div>
 						<p class="q-head-sub">
@@ -674,7 +676,7 @@
 					</div>
 
 					<div class="q-head-right">
-						<div class="q-kpi-strip" aria-label="Queue stats">
+						<div class="q-kpi-strip" data-tour="q-kpis" aria-label="Queue stats">
 							{#each queueKpis as kpi (kpi.id)}
 								{#if kpi.id === 'waiting'}
 									<div class="q-kpi-cell tone-{kpi.tone ?? 'waiting'}">
@@ -715,6 +717,7 @@
 								<button
 									type="button"
 									class="q-prio-btn t-press"
+									data-tour="q-prio-btn"
 									class:has-rule={Boolean(priorityRuleLabel)}
 									onclick={openPriorityPopover}
 									aria-expanded={priorityOpen}
@@ -810,7 +813,7 @@
 				</div>
 
 				<!-- Click-and-drag slider tabs + compact filters -->
-				<div class="q-toolbar">
+				<div class="q-toolbar" data-tour="q-toolbar">
 					<PillSwitcher options={activeViewTabs} bind:value={bucketFilter} ariaLabel="Queue views" />
 
 					<div class="q-toolbar-right">
@@ -1646,18 +1649,25 @@
 		align-items: center;
 	}
 	.q-select-wrap select {
+		-webkit-appearance: none;
+		-moz-appearance: none;
 		appearance: none;
+		background-image: none;
+		line-height: 1;
 		height: 34px;
 		padding: 0 26px 0 11px;
 		border-radius: var(--r-pill);
 		border: 1px solid var(--color-frame-border);
-		background: var(--color-surface);
+		background-color: var(--color-surface);
 		color: var(--color-fg);
 		font-family: var(--font-sans);
 		font-size: 12px;
 		font-weight: 500;
 		box-shadow: var(--shadow-xs);
 		cursor: pointer;
+	}
+	.q-select-wrap select::-ms-expand {
+		display: none;
 	}
 	.q-select-wrap.is-compact select {
 		height: 28px;
@@ -1666,6 +1676,8 @@
 	.q-caret {
 		position: absolute;
 		right: 9px;
+		top: 50%;
+		transform: translateY(-50%);
 		color: var(--color-fg-faint);
 		pointer-events: none;
 	}

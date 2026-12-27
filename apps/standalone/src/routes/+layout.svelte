@@ -4,6 +4,7 @@
 	import '@urtk/workspace/theme.css';
 	import '@urtk/workspace/transitions.css';
 	import BottomNavBar from '$lib/components/BottomNavBar.svelte';
+	import OnboardingTour from '$lib/components/OnboardingTour.svelte';
 	import {
 		applyPreferencesToDocument,
 		loadPreferences,
@@ -13,7 +14,7 @@
 		type UserPreferences
 	} from '$lib/preferences';
 
-	let { children } = $props();
+	let { data, children } = $props();
 
 	// Smooth native View Transitions between shared-sidebar docs/settings/config routes;
 	// keep primary workspace tab switches (Home/Queue/Completed) instant without full-viewport snapshot lag.
@@ -223,6 +224,13 @@
 
 {@render children()}
 <BottomNavBar />
+<OnboardingTour
+	customSteps={data.yswsOnboarding?.reviewerSteps ?? []}
+	isElevated={Boolean(data.isElevatedReviewer)}
+	enabled={data.yswsOnboarding?.enabled ?? true}
+	allowSkip={data.yswsOnboarding?.allowSkip ?? true}
+	serverCompletedTours={data.serverCompletedTours ?? []}
+/>
 
 <style>
 	:global(html[data-reduced-motion='true'] *),

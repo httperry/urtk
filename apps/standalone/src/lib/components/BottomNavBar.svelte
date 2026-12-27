@@ -245,6 +245,7 @@
 		<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 		<nav
 			class="bn-bar"
+			data-tour="bn-bar"
 			class:is-dragging={dragging}
 			bind:this={navEl}
 			aria-label="Primary workspace pages"

@@ -59,6 +59,12 @@
 	import PastReviewsPanel from './PastReviewsPanel.svelte';
 	import PillSwitcher from './PillSwitcher.svelte';
 	import PinBoard, { type PinTag, type ReviewPin } from './PinBoard.svelte';
+	import {
+		clearReviewDraft,
+		computeShipDraftFingerprint,
+		readReviewDraft,
+		writeReviewDraft
+	} from './review-draft-cache.js';
 	import TimeBreakdownBar from './TimeBreakdownBar.svelte';
 
 	interface ReviewBottomTabConfig {
@@ -92,6 +98,7 @@
 		reviewerRole = 'first_pass',
 		reviewerName = 'You',
 		reviewerAvatarUrl,
+		draftScopeKey,
 		settingsHref = '/settings',
 		goal = null,
 		slackEmojis = {},
@@ -126,6 +133,8 @@
 		reviewerRole?: 'first_pass' | 'second_pass' | 'lead';
 		reviewerName?: string;
 		reviewerAvatarUrl?: string;
+		/** Stable reviewer identity used to scope locally cached decision & pinboard drafts. */
+		draftScopeKey?: string;
 		settingsHref?: string;
 		goal?: { label: string; current: number; target: number; unit?: string } | null;
 		slackEmojis?: SlackEmojiMap;
@@ -346,6 +355,71 @@
 	let internalJustification = $state('');
 	let technicalFeatures = $state('');
 	let holdForSecondPass = $state(false);
+	let draftScope = $derived(draftScopeKey?.trim() || reviewerName || 'anon');
+	let draftHydratedForId = $state<string | null>(null);
+	let shipBaselineFingerprint = $state('');
+	let baselineDraftJson = $state('');
+	let draftSaveTimer: ReturnType<typeof setTimeout> | null = null;
+	let draftPendingSave = false;
+
+	function snapshotDraftValues() {
+		return {
+			makerFeedback,
+			internalJustification,
+			technicalFeatures,
+			deflateHours,
+			deflationNote,
+			deflationTags: [...deflationTags],
+			holdForSecondPass,
+			returnSeverity,
+			outcome,
+			journalDeflates: { ...journalDeflates }
+		};
+	}
+
+	function restoreDraftForShip(targetShip: ShipSnapshot) {
+		if (readonly || selfReviewBlocked) return;
+		const fp = computeShipDraftFingerprint(targetShip);
+		shipBaselineFingerprint = fp;
+		const baseSnapshot = snapshotDraftValues();
+		baselineDraftJson = JSON.stringify(baseSnapshot);
+
+		const saved = readReviewDraft(draftScope, targetShip.id);
+		if (saved) {
+			if (saved.fingerprint !== fp) {
+				clearReviewDraft(draftScope, targetShip.id);
+				notify('Previous draft cleared — ship status changed');
+			} else {
+				const restoredChanged =
+					saved.makerFeedback !== baseSnapshot.makerFeedback ||
+					saved.internalJustification !== baseSnapshot.internalJustification ||
+					saved.technicalFeatures !== baseSnapshot.technicalFeatures ||
+					saved.deflateHours !== baseSnapshot.deflateHours ||
+					saved.deflationNote !== baseSnapshot.deflationNote ||
+					JSON.stringify(saved.deflationTags) !== JSON.stringify(baseSnapshot.deflationTags) ||
+					saved.holdForSecondPass !== baseSnapshot.holdForSecondPass ||
+					saved.returnSeverity !== baseSnapshot.returnSeverity ||
+					saved.outcome !== baseSnapshot.outcome ||
+					JSON.stringify(saved.journalDeflates) !== JSON.stringify(baseSnapshot.journalDeflates) ||
+					saved.pins.length > 0;
+				makerFeedback = saved.makerFeedback;
+				internalJustification = saved.internalJustification;
+				technicalFeatures = saved.technicalFeatures;
+				deflateHours = saved.deflateHours;
+				deflationNote = saved.deflationNote;
+				deflationTags = saved.deflationTags;
+				holdForSecondPass = saved.holdForSecondPass;
+				returnSeverity = saved.returnSeverity;
+				outcome = saved.outcome;
+				journalDeflates = saved.journalDeflates;
+				if (saved.pins.length > 0) {
+					pinsByShip = { ...pinsByShip, [targetShip.id]: saved.pins };
+				}
+				if (restoredChanged) notify('Draft restored');
+			}
+		}
+		draftHydratedForId = targetShip.id;
+	}
 	let submitting = $state(false);
 	let pendingOutcome = $state<DecisionOutcome | null>(null);
 	let returnSeverity = $state<ReturnSeverity>('medium');
@@ -1388,6 +1462,11 @@
 		clearRejectTimer();
 
 		loading = true;
+		draftHydratedForId = null;
+		if (draftSaveTimer) {
+			clearTimeout(draftSaveTimer);
+			draftSaveTimer = null;
+		}
 		activeId = id;
 		selText = '';
 		pendingOutcome = null;
@@ -1491,6 +1570,12 @@
 				reviewerRole !== 'first_pass' &&
 				!skipSecondPassQueue &&
 				fl.some((f) => f.severity === 'high' && !f.resolvedAt);
+			returnSeverity = 'medium';
+			shipBaselineFingerprint = computeShipDraftFingerprint(loaded);
+			baselineDraftJson = JSON.stringify(snapshotDraftValues());
+			if (!readonly && !selfReviewBlocked) {
+				restoreDraftForShip(loaded);
+			}
 		} catch (err) {
 			if (seq === shipLoadSeq) {
 				notify(err instanceof Error ? `Failed to load ship: ${err.message}` : 'Failed to load ship');
@@ -1499,6 +1584,86 @@
 			if (seq === shipLoadSeq) loading = false;
 		}
 	}
+
+	function flushDraftNow() {
+		if (!draftPendingSave || !ship || readonly || selfReviewBlocked || draftHydratedForId !== ship.id) {
+			return;
+		}
+		draftPendingSave = false;
+		const snap = snapshotDraftValues();
+		const shipPins = pinsByShip[ship.id] ?? [];
+		if (shipPins.length === 0 && JSON.stringify(snap) === baselineDraftJson) {
+			clearReviewDraft(draftScope, ship.id);
+			return;
+		}
+		writeReviewDraft(draftScope, ship.id, {
+			fingerprint: shipBaselineFingerprint || computeShipDraftFingerprint(ship),
+			...snap,
+			pins: shipPins
+		});
+	}
+
+	// Restore any matching draft when entering edit mode on /completed/[ship] (readonly true -> false).
+	$effect(() => {
+		const isReadOnly = readonly;
+		const blocked = selfReviewBlocked;
+		const currentShip = ship;
+		if (currentShip && !isReadOnly && !blocked && draftHydratedForId !== currentShip.id) {
+			restoreDraftForShip(currentShip);
+		}
+	});
+
+	// Debounced local persistence for decision tab inputs and pinboard notes.
+	$effect(() => {
+		const currentShip = ship;
+		const id = activeId;
+		const scope = draftScope;
+		const isReadOnly = readonly;
+		const blocked = selfReviewBlocked;
+		const hydrated = draftHydratedForId;
+		const snap = {
+			makerFeedback,
+			internalJustification,
+			technicalFeatures,
+			deflateHours,
+			deflationNote,
+			deflationTags: [...deflationTags],
+			holdForSecondPass,
+			returnSeverity,
+			outcome,
+			journalDeflates: { ...journalDeflates }
+		};
+		const shipPins = id ? (pinsByShip[id] ?? []) : [];
+		const baseJson = baselineDraftJson;
+		const fp = shipBaselineFingerprint;
+
+		if (!currentShip || !id || id !== currentShip.id || isReadOnly || blocked || hydrated !== id) {
+			return;
+		}
+		draftPendingSave = true;
+		if (draftSaveTimer) clearTimeout(draftSaveTimer);
+		draftSaveTimer = setTimeout(() => {
+			draftSaveTimer = null;
+			draftPendingSave = false;
+			if (shipPins.length === 0 && JSON.stringify(snap) === baseJson) {
+				clearReviewDraft(scope, id);
+				return;
+			}
+			writeReviewDraft(scope, id, {
+				fingerprint: fp || computeShipDraftFingerprint(currentShip),
+				...snap,
+				pins: shipPins
+			});
+		}, 250);
+	});
+
+	onDestroy(() => {
+		if (draftSaveTimer) {
+			clearTimeout(draftSaveTimer);
+			draftSaveTimer = null;
+		}
+		flushDraftNow();
+	});
 
 	let initialized = false;
 	async function init() {
@@ -2455,6 +2620,12 @@
 						? holdForSecondPass
 						: false
 			});
+			clearReviewDraft(draftScope, ship.id);
+			if (draftSaveTimer) {
+				clearTimeout(draftSaveTimer);
+				draftSaveTimer = null;
+			}
+			baselineDraftJson = JSON.stringify(snapshotDraftValues());
 			notify(`Saved: ${finalOutcome.replaceAll('_', ' ')}`);
 			if (completedMode && ship) {
 				const savedApproved =
@@ -2511,6 +2682,11 @@
 		returningToFirstPass = true;
 		try {
 			await onReturnToFirstPass(ship.id);
+			clearReviewDraft(draftScope, ship.id);
+			if (draftSaveTimer) {
+				clearTimeout(draftSaveTimer);
+				draftSaveTimer = null;
+			}
 		} catch (err) {
 			notify(err instanceof Error ? err.message : 'Failed to return ship to 1st pass');
 		} finally {
@@ -3043,7 +3219,7 @@
 				</div>
 			{:else}
 				<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-				<div class="tabs-dock">
+				<div class="tabs-dock" data-tour="rw-tabs">
 					<nav
 						class="tabs"
 						class:is-dragging={tabDragging}
@@ -3938,7 +4114,7 @@
 		{/if}
 
 		<!-- Right-edge slide-out drawer seamlessly molded into the unified outer window shell -->
-		<div class="drawer-dock" class:open={sideTab !== null || (dragOffsetX !== null && dragOffsetX > CLOSED_RAIL_W)} class:is-dragging={dragging}>
+		<div class="drawer-dock" data-tour="rw-drawer" class:open={sideTab !== null || (dragOffsetX !== null && dragOffsetX > CLOSED_RAIL_W)} class:is-dragging={dragging}>
 			<aside class="side-drawer">
 				<!-- Invisible full-height edge drag handle (snappy open/close) -->
 				<!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -4590,7 +4766,7 @@
 															</button>
 														{/if}
 													</div>
-													<div class="action-stack">
+													<div class="action-stack" data-tour="rw-actions">
 														<div class="action-row" class:is-three={secondPassMode && Boolean(onReturnToFirstPass)}>
 															<button
 																type="button"
@@ -4742,9 +4918,9 @@
 					<span class="return-sev-lbl">Change size</span>
 					<div class="return-sev-pills">
 						{#each [
-							{ id: 'low', label: 'Low', hint: 'Quick fix (image, link, typo)' },
-							{ id: 'medium', label: 'Medium', hint: 'Small BOM, README, or detail fixes' },
-							{ id: 'high', label: 'High', hint: 'Major rework or missing core work' }
+							{ id: 'low', label: 'Low', hint: '1–3 minor issues: BOM tweaks, screenshots, links, or typos.' },
+							{ id: 'medium', label: 'Medium', hint: '3–10 issues: missing docs/BOM details or moderate fixes.' },
+							{ id: 'high', label: 'High', hint: '10+ issues: major rework, missing core files, or blocking failures.' }
 						] as opt (opt.id)}
 							<button
 								type="button"
@@ -4757,8 +4933,17 @@
 								aria-checked={returnSeverity === opt.id}
 								onclick={() => (returnSeverity = opt.id as ReturnSeverity)}
 							>
-								<strong>{opt.label}</strong>
-								<span>{opt.hint}</span>
+								<span class="sev-head">
+									{#if opt.id === 'low'}
+										<CheckCircle size={14} weight="duotone" />
+									{:else if opt.id === 'medium'}
+										<MinusCircle size={14} weight="duotone" />
+									{:else}
+										<Warning size={14} weight="duotone" />
+									{/if}
+									<strong>{opt.label}</strong>
+								</span>
+								<span class="sev-hint">{opt.hint}</span>
 							</button>
 						{/each}
 					</div>
@@ -4918,10 +5103,12 @@
 				{#if lockReason === 'taken'}
 					<strong>{lockHolder || 'Another reviewer'}</strong> is currently reviewing
 					<strong>{ship.projectName}</strong>. You can try reclaiming the lock once it's released,
-					or return to the queue.
+					or return to the queue. Any unsaved notes and pins stay safely cached on this device unless
+					the ship's status changes.
 				{:else}
 					Your lock on <strong>{ship.projectName}</strong> was removed after 30 minutes of
 					inactivity. You can try to get it back, though someone else may already be reviewing it.
+					Your draft notes and pins are kept safely on this device.
 				{/if}
 			</p>
 
@@ -8597,12 +8784,36 @@
 			background-color 140ms var(--ease-smooth),
 			color 140ms var(--ease-smooth);
 	}
+	.sev-head {
+		display: inline-flex;
+		align-items: center;
+		gap: 5px;
+		color: var(--color-fg-muted);
+	}
+	.return-sev-pill.is-low.active .sev-head {
+		color: #16a34a;
+	}
+	.return-sev-pill.is-med.active .sev-head {
+		color: #d97706;
+	}
+	.return-sev-pill.is-high.active .sev-head {
+		color: #dc2626;
+	}
+	:global([data-theme='dark']) .return-sev-pill.is-low.active .sev-head {
+		color: #4ade80;
+	}
+	:global([data-theme='dark']) .return-sev-pill.is-med.active .sev-head {
+		color: #fbbf24;
+	}
+	:global([data-theme='dark']) .return-sev-pill.is-high.active .sev-head {
+		color: #f87171;
+	}
 	.return-sev-pill strong {
 		font-size: 12.5px;
 		font-weight: 700;
 		color: var(--color-fg);
 	}
-	.return-sev-pill span {
+	.return-sev-pill .sev-hint {
 		font-size: 10.5px;
 		line-height: 1.3;
 		color: var(--color-fg-faint);
