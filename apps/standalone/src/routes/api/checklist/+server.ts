@@ -1,6 +1,8 @@
 import { json } from '@sveltejs/kit';
 import type { ProjectKind } from '@urtk/types';
 import { isMockDevMode, resolveReviewer } from '$lib/server/auth';
+import { jsonWithEtag } from '$lib/server/http-cache';
+import { emitLiveEvent } from '$lib/server/live-events';
 import { store } from '$lib/server/store';
 import { canManageProgramConfig } from '$lib/server/ysws-config-store';
 import type { RequestHandler } from './$types';
@@ -18,10 +20,10 @@ async function ensureConfigRole(cookies: Parameters<typeof resolveReviewer>[0]) 
 	return null;
 }
 
-export const GET: RequestHandler = async ({ url }) => {
+export const GET: RequestHandler = async ({ url, request }) => {
 	const rawKind = url.searchParams.get('kind');
 	const kind = rawKind === 'hardware' || rawKind === 'software' ? rawKind : undefined;
-	return json({ items: store.listRubric(kind) });
+	return jsonWithEtag(request, { items: store.listRubric(kind) });
 };
 
 export const POST: RequestHandler = async ({ request, cookies }) => {
@@ -74,6 +76,7 @@ export const POST: RequestHandler = async ({ request, cookies }) => {
 		required: body.required ?? true,
 		sortOrder
 	});
+	emitLiveEvent('checklist');
 	return json({ item }, { status: 201 });
 };
 
@@ -85,5 +88,6 @@ export const DELETE: RequestHandler = async ({ url, cookies }) => {
 	if (!id || id.length > 100) return json({ error: 'id query param required' }, { status: 400 });
 	const ok = store.deleteRubricItem(id);
 	if (!ok) return json({ error: 'Checklist item not found' }, { status: 404 });
+	emitLiveEvent('checklist');
 	return json({ ok: true });
 };

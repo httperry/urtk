@@ -2,27 +2,32 @@ import { json } from '@sveltejs/kit';
 import type { ProjectKind } from '@urtk/types';
 import { scoreQueueItem, sortQueueItems, type QueueSortMode } from '$lib/queue-scoring';
 import { isMockDevMode, resolveReviewer } from '$lib/server/auth';
+import { jsonWithEtag } from '$lib/server/http-cache';
+import { emitLiveEvent } from '$lib/server/live-events';
 import { getPriorityRule } from '$lib/server/queue-priority';
 import { store } from '$lib/server/store';
 import { canManageProgramConfig } from '$lib/server/ysws-config-store';
 import type { RequestHandler } from './$types';
 
-export const GET: RequestHandler = async ({ url, cookies }) => {
+export const GET: RequestHandler = async ({ request, url, locals }) => {
 	const stage = url.searchParams.get('stage') ?? undefined;
 	const sort = (url.searchParams.get('sort') ?? 'smart') as QueueSortMode;
 	const tzParam = url.searchParams.get('tz');
 	const tzOffset = tzParam !== null && Number.isFinite(Number(tzParam)) ? Number(tzParam) : undefined;
+	const limitParam = url.searchParams.get('limit');
+	const offsetParam = url.searchParams.get('offset');
 	const rule = getPriorityRule();
-	const [rawItems, reviewer] = await Promise.all([
-		store.listQueue(stage),
-		resolveReviewer(cookies)
-	]);
+	const rawItems = await store.listQueue(stage);
+	const reviewer = locals.reviewer;
 	const viewer = reviewer
 		? { slackId: reviewer.slackId, userId: reviewer.userId, name: reviewer.name }
 		: undefined;
 	const prepared = rawItems.map((item) => scoreQueueItem(item, rule, Date.now(), viewer, tzOffset));
-	const items = sortQueueItems(prepared, sort, rule);
-	return json({ items, total: items.length, priorityRule: rule });
+	const allItems = sortQueueItems(prepared, sort, rule);
+	const offset = offsetParam && /^\d+$/.test(offsetParam) ? Number(offsetParam) : 0;
+	const limit = limitParam && /^\d+$/.test(limitParam) ? Math.min(200, Math.max(1, Number(limitParam))) : allItems.length;
+	const items = allItems.slice(offset, offset + limit);
+	return jsonWithEtag(request, { items, total: allItems.length, offset, limit, priorityRule: rule });
 };
 
 export const POST: RequestHandler = async ({ request, cookies }) => {
@@ -94,5 +99,6 @@ export const POST: RequestHandler = async ({ request, cookies }) => {
 				? body.bomTotalDeclared
 				: undefined
 	});
+	emitLiveEvent('queue', ship.id);
 	return json({ ship }, { status: 201 });
 };

@@ -79,24 +79,20 @@
 		from {
 			transform: translateY(0.28em);
 			opacity: 0;
-			filter: blur(2.5px);
 		}
 		to {
 			transform: translateY(0);
 			opacity: 1;
-			filter: blur(0);
 		}
 	}
 	@keyframes rn-pop-down {
 		from {
 			transform: translateY(-0.28em);
 			opacity: 0;
-			filter: blur(2.5px);
 		}
 		to {
 			transform: translateY(0);
 			opacity: 1;
-			filter: blur(0);
 		}
 	}
 	@media (prefers-reduced-motion: reduce) {

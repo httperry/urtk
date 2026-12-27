@@ -1,10 +1,12 @@
 <script lang="ts">
 	import { onMount, untrack } from 'svelte';
 	import { browser } from '$app/environment';
-	import { PillSwitcher, RollNumber } from '@urtk/workspace';
+	import PillSwitcher from '@urtk/workspace/PillSwitcher';
+	import RollNumber from '@urtk/workspace/RollNumber';
 	import ReactMount from '$lib/components/ReactMount.svelte';
 	import BrandMark from '$lib/components/BrandMark.svelte';
 	import GlobalSearch from '$lib/components/GlobalSearch.svelte';
+	import { readClientCache, writeClientCache } from '$lib/client-cache';
 	import { BudgetDonut } from '$lib/bencho/budget-donut/BudgetDonut';
 	import { ContextMeter } from '$lib/bencho/context-meter/ContextMeter';
 	import { loadPreferences } from '$lib/preferences';
@@ -17,6 +19,97 @@
 	import type { DashboardRoleView } from './+page.server';
 
 	let { data } = $props();
+
+	type OverviewStreamPayload = Awaited<typeof data.streamedOverview>;
+	const OVERVIEW_CACHE_KEY = 'overview';
+	const cachedOverview = browser ? readClientCache<OverviewStreamPayload>(OVERVIEW_CACHE_KEY) : null;
+
+	const EMPTY_STATS: OverviewStreamPayload['stats'] = {
+		total: 0,
+		expressShown: 0,
+		expressOverflow: 0,
+		expressTotal: 0,
+		expressDisplayLimit: 5,
+		resubCount: 0,
+		resubLow: 0,
+		resubMed: 0,
+		resubHigh: 0,
+		freshCount: 0,
+		hardwareCount: 0,
+		softwareCount: 0,
+		flaggedCount: 0,
+		highFlagCount: 0,
+		claimedCount: 0,
+		secondPassReady: 0,
+		medianWaitDays: 0,
+		oldestWaitDays: 0,
+		reviewed30d: null
+	};
+
+	let overviewPayload = $state<OverviewStreamPayload | null>(cachedOverview?.data ?? null);
+	let overviewLoading = $state(!cachedOverview);
+	let overviewSyncing = $state(true);
+
+	$effect(() => {
+		const promise = data.streamedOverview;
+		let alive = true;
+		overviewSyncing = true;
+		promise
+			.then((payload) => {
+				if (!alive) return;
+				overviewPayload = payload;
+				overviewLoading = false;
+				overviewSyncing = false;
+				writeClientCache(OVERVIEW_CACHE_KEY, payload);
+			})
+			.catch((err) => {
+				if (!alive) return;
+				if (!overviewPayload) {
+					overviewPayload = {
+						upNext: [],
+						ageBuckets: [],
+						tierBuckets: [],
+						activitySeries: [],
+						activityIsDemo: false,
+						stats: EMPTY_STATS,
+						database: {
+							configured: Boolean(data.databaseConfigured),
+							connected: false,
+							error: err instanceof Error ? err.message : 'Failed to load overview'
+						}
+					};
+				}
+				overviewLoading = false;
+				overviewSyncing = false;
+			});
+		return () => {
+			alive = false;
+		};
+	});
+
+	let ovStats = $derived(overviewPayload?.stats ?? EMPTY_STATS);
+	let ovUpNext = $derived(overviewPayload?.upNext ?? []);
+	let ovAgeBuckets = $derived(overviewPayload?.ageBuckets ?? []);
+	let ovTierBuckets = $derived(overviewPayload?.tierBuckets ?? []);
+	let ovActivitySeries = $derived(overviewPayload?.activitySeries ?? []);
+	let ovActivityIsDemo = $derived(overviewPayload?.activityIsDemo ?? false);
+	let ovDatabase = $derived(
+		overviewPayload?.database ?? {
+			configured: Boolean(data.databaseConfigured),
+			connected: Boolean(data.databaseConfigured)
+		}
+	);
+	let customViewData = $derived({
+		...data,
+		stats: ovStats,
+		upNext: ovUpNext,
+		ageBuckets: ovAgeBuckets,
+		tierBuckets: ovTierBuckets,
+		activitySeries: ovActivitySeries,
+		activityIsDemo: ovActivityIsDemo,
+		database: ovDatabase
+	});
+
 	let yswsConfig = $derived(
 		resolveYswsConfig((data as { yswsConfig?: YswsConfigOverride }).yswsConfig)
 	);
@@ -209,7 +302,7 @@
 		return out;
 	}
 
-	let series = $derived(data.activitySeries.slice(-rangeDays));
+	let series = $derived(ovActivitySeries.slice(-rangeDays));
 	let totalSubs = $derived(series.reduce((s, p) => s + p.submissions, 0));
 	let totalApprovals = $derived(series.reduce((s, p) => s + p.approvals, 0));
 	let totalReturns = $derived(series.reduce((s, p) => s + p.returns, 0));
@@ -377,22 +470,22 @@
 	let tooltipFlipLeft = $derived(cursorPxX + 12 + ttW > chartWrapW - 4 && cursorPxX - 12 - ttW >= 4);
 
 	let tierItems = $derived(
-		data.tierBuckets.map((b) => ({
+		ovTierBuckets.map((b) => ({
 			name: b.label.replace('Tier ', 'T'),
 			amount: b.count,
 			hue: b.color
 		}))
 	);
 	let ageItems = $derived(
-		data.ageBuckets.map((b) => ({
+		ovAgeBuckets.map((b) => ({
 			name: b.label,
 			amount: b.count,
 			hue: b.color
 		}))
 	);
 	let kindItems = $derived([
-		{ id: 'hardware', name: 'Hardware', k: data.stats.hardwareCount, color: '#f59e0b' },
-		{ id: 'software', name: 'Software', k: data.stats.softwareCount, color: '#3b82f6' }
+		{ id: 'hardware', name: 'Hardware', k: ovStats.hardwareCount, color: '#f59e0b' },
+		{ id: 'software', name: 'Software', k: ovStats.softwareCount, color: '#3b82f6' }
 	]);
 
 	let roleLabel = $derived(
@@ -422,10 +515,12 @@
 			<BrandMark />
 			{#if data.usingMock}
 				<span class="ov-conn is-mock" title="Using offline mock ships (URTK_USE_MOCK=1)">Demo</span>
-			{:else if !data.database.configured}
+			{:else if !ovDatabase.configured}
 				<span class="ov-conn is-off" title="Set URTK_CONNECTOR in apps/standalone/.env">No DB</span>
-			{:else if !data.database.connected}
-				<span class="ov-conn is-err" title={data.database.error || 'Database unreachable'}>Offline</span>
+			{:else if !ovDatabase.connected}
+				<span class="ov-conn is-err" title={ovDatabase.error || 'Database unreachable'}>Offline</span>
+			{:else if overviewSyncing && !overviewLoading}
+				<span class="ov-conn is-live" title="Refreshing live overview">Syncing…</span>
 			{:else}
 				<span class="ov-conn is-live" title="Connected to host database">Live</span>
 			{/if}
@@ -497,14 +592,20 @@
 						style:grid-template-columns={visibleKpis.length === 4 ? undefined : `repeat(${Math.min(visibleKpis.length, 4)}, minmax(0, 1fr))`}
 					>
 						{#each visibleKpis as kpi (kpi.id)}
-							{#if kpi.id === 'waiting'}
+							{#if overviewLoading && (kpi.id === 'waiting' || kpi.id === 'role_primary' || kpi.id === 'median_wait' || kpi.id === 'role_secondary')}
+								<div class="ov-stat-card ov-sk-card" aria-busy="true" aria-label="Loading metric">
+									<span class="ov-sk-bar ov-sk-kpi-lbl"></span>
+									<span class="ov-sk-bar ov-sk-kpi-val"></span>
+									<span class="ov-sk-bar ov-sk-kpi-sub"></span>
+								</div>
+							{:else if kpi.id === 'waiting'}
 								<div class="ov-stat-card tone-{kpi.tone ?? 'indigo'}">
 									<span class="ov-stat-lbl">
 										<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M3 13h5l2 3h4l2-3h5"/></svg>
 										{kpi.label ?? 'Waiting in queue'}
 									</span>
-									<strong class="ov-stat-val num"><RollNumber value={data.stats.total} /></strong>
-									<span class="ov-stat-sub">{data.stats.resubCount} resubmission{data.stats.resubCount === 1 ? '' : 's'} · {data.stats.freshCount} new</span>
+									<strong class="ov-stat-val num"><RollNumber value={ovStats.total} /></strong>
+									<span class="ov-stat-sub">{ovStats.resubCount} resubmission{ovStats.resubCount === 1 ? '' : 's'} · {ovStats.freshCount} new</span>
 									<svg class="ov-stat-wm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M3 13h5l2 3h4l2-3h5"/></svg>
 								</div>
 							{:else if kpi.id === 'role_primary'}
@@ -515,22 +616,22 @@
 									</span>
 									<strong class="ov-stat-val num">
 										{#if activeRole === 'lead'}
-											<RollNumber value={data.stats.claimedCount} />
+											<RollNumber value={ovStats.claimedCount} />
 										{:else if activeRole === 'second_pass'}
-											<RollNumber value={data.stats.secondPassReady} />
+											<RollNumber value={ovStats.secondPassReady} />
 										{:else}
-											<RollNumber value={data.stats.expressTotal} />
+											<RollNumber value={ovStats.expressTotal} />
 										{/if}
 									</strong>
 									<span class="ov-stat-sub">
 										{#if activeRole === 'lead'}
-											{Math.max(0, data.stats.total - data.stats.claimedCount)} waiting unclaimed
+											{Math.max(0, ovStats.total - ovStats.claimedCount)} waiting unclaimed
 										{:else if activeRole === 'second_pass'}
 											Cleared first-pass check
-										{:else if data.stats.expressOverflow > 0}
-											Top {data.stats.expressDisplayLimit} shown · {data.stats.expressOverflow} more waiting
+										{:else if ovStats.expressOverflow > 0}
+											Top {ovStats.expressDisplayLimit} shown · {ovStats.expressOverflow} more waiting
 										{:else}
-											Top {data.stats.expressDisplayLimit} pinned in queue
+											Top {ovStats.expressDisplayLimit} pinned in queue
 										{/if}
 									</span>
 									<svg class="ov-stat-wm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
@@ -541,14 +642,14 @@
 										<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
 										{kpi.label ?? 'Median wait'}
 									</span>
-									<strong class="ov-stat-val num"><RollNumber value={formatMedian(data.stats.medianWaitDays)} /></strong>
-									<span class="ov-stat-sub">Oldest ship waiting {formatWait(data.stats.oldestWaitDays)}</span>
+									<strong class="ov-stat-val num"><RollNumber value={formatMedian(ovStats.medianWaitDays)} /></strong>
+									<span class="ov-stat-sub">Oldest ship waiting {formatWait(ovStats.oldestWaitDays)}</span>
 									<svg class="ov-stat-wm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
 								</div>
 							{:else if kpi.id === 'role_secondary'}
 								<div class="ov-stat-card tone-{kpi.tone ?? 'rose'}">
 									<span class="ov-stat-lbl">
-										{#if activeRole === 'lead' && data.stats.reviewed30d !== null}
+										{#if activeRole === 'lead' && ovStats.reviewed30d !== null}
 											<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>
 											{kpi.label ?? 'Reviewed (30d)'}
 										{:else}
@@ -557,12 +658,12 @@
 										{/if}
 									</span>
 									<strong class="ov-stat-val num">
-										<RollNumber value={activeRole === 'lead' && data.stats.reviewed30d !== null ? data.stats.reviewed30d : data.stats.flaggedCount} />
+										<RollNumber value={activeRole === 'lead' && ovStats.reviewed30d !== null ? ovStats.reviewed30d : ovStats.flaggedCount} />
 									</strong>
 									<span class="ov-stat-sub">
-										{data.stats.highFlagCount} high severity
+										{ovStats.highFlagCount} high severity
 									</span>
-									{#if activeRole === 'lead' && data.stats.reviewed30d !== null}
+									{#if activeRole === 'lead' && ovStats.reviewed30d !== null}
 										<svg class="ov-stat-wm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>
 									{:else}
 										<svg class="ov-stat-wm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"/><line x1="4" x2="4" y1="22" y2="15"/></svg>
@@ -570,7 +671,7 @@
 								</div>
 							{:else if kpi.component}
 								{@const CustomKpi = kpi.component}
-								<CustomKpi {data} role={activeRole} {theme} />
+								<CustomKpi data={customViewData} role={activeRole} {theme} />
 							{/if}
 						{/each}
 					</section>
@@ -589,7 +690,7 @@
 										<div class="ov-head-title">
 											<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
 											<h2>{card.title}</h2>
-											{#if data.activityIsDemo}
+											{#if ovActivityIsDemo}
 												<span class="ov-demo-tag">Sample trend</span>
 											{/if}
 										</div>
@@ -605,21 +706,36 @@
 
 									<div class="ov-tray-body ov-area-body">
 										<div class="ov-area-kpis num">
-											<div class="ov-area-kpi">
-												<span class="ov-kpi-key"><i class="ov-sq is-sub"></i>Submissions</span>
-												<strong><RollNumber value={totalSubs} /></strong>
-											</div>
-											<div class="ov-area-kpi">
-												<span class="ov-kpi-key"><i class="ov-sq is-app"></i>Approvals</span>
-												<strong><RollNumber value={totalApprovals} /><small>{approvalRate}%</small></strong>
-											</div>
-											<div class="ov-area-kpi">
-												<span class="ov-kpi-key"><i class="ov-sq is-ret"></i>Returns</span>
-												<strong><RollNumber value={totalReturns} /><small>{returnRate}%</small></strong>
-											</div>
+											{#if overviewLoading}
+												{#each [0, 1, 2] as si (si)}
+													<div class="ov-area-kpi">
+														<span class="ov-sk-bar ov-sk-mini-lbl"></span>
+														<span class="ov-sk-bar ov-sk-mini-val"></span>
+													</div>
+												{/each}
+											{:else}
+												<div class="ov-area-kpi">
+													<span class="ov-kpi-key"><i class="ov-sq is-sub"></i>Submissions</span>
+													<strong><RollNumber value={totalSubs} /></strong>
+												</div>
+												<div class="ov-area-kpi">
+													<span class="ov-kpi-key"><i class="ov-sq is-app"></i>Approvals</span>
+													<strong><RollNumber value={totalApprovals} /><small>{approvalRate}%</small></strong>
+												</div>
+												<div class="ov-area-kpi">
+													<span class="ov-kpi-key"><i class="ov-sq is-ret"></i>Returns</span>
+													<strong><RollNumber value={totalReturns} /><small>{returnRate}%</small></strong>
+												</div>
+											{/if}
 										</div>
 
-										{#if series.length === 0}
+										{#if overviewLoading}
+											<div class="ov-sk-chart" aria-busy="true" aria-label="Loading activity chart">
+												<span class="ov-sk-bar ov-sk-chart-line"></span>
+												<span class="ov-sk-bar ov-sk-chart-line is-mid"></span>
+												<span class="ov-sk-bar ov-sk-chart-line is-low"></span>
+											</div>
+										{:else if series.length === 0}
 											<div class="ov-empty">Connect PostgreSQL to view live daily submissions, approvals, and returns.</div>
 										{:else}
 											<div class="ov-chart-wrap" bind:this={chartWrapEl}>
@@ -733,7 +849,7 @@
 										<div class="ov-head-title"><h2>{card.title}</h2></div>
 									</div>
 									<div class="ov-tray-body">
-										<CustomCard {data} role={activeRole} {theme} />
+										<CustomCard data={customViewData} role={activeRole} {theme} />
 									</div>
 								</div>
 							{/if}
@@ -744,40 +860,72 @@
 							<div class="ov-right-rings">
 								{#each mainRightCards as card (card.id)}
 									{#if card.id === 'tier_breakdown'}
-										<div class="ov-bencho-shell">
-											<ReactMount
-												component={BudgetDonut}
-												props={{
-													title: card.title,
-													items: tierItems,
-													formatValue: (n: number) => `${n}`,
-													fill: theme,
-													defaultView: donutStyle,
-													width: '100%',
-													stroke: true,
-													compact: true
-												}}
-											/>
-										</div>
+										{#if overviewLoading}
+											<div class="ov-sk-donut" aria-busy="true" aria-label="Loading tier breakdown">
+												<div class="ov-sk-donut-head">
+													<span class="ov-sk-bar ov-sk-card-title"></span>
+													<span class="ov-sk-bar ov-sk-pill-sm"></span>
+												</div>
+												<div class="ov-sk-donut-body">
+													<span class="ov-sk-ring"></span>
+													<div class="ov-sk-legend">
+														<span class="ov-sk-bar"></span>
+														<span class="ov-sk-bar"></span>
+														<span class="ov-sk-bar"></span>
+														<span class="ov-sk-bar"></span>
+													</div>
+												</div>
+											</div>
+										{:else}
+											<div class="ov-bencho-shell">
+												<ReactMount
+													component={BudgetDonut}
+													props={{
+														title: card.title,
+														items: tierItems,
+														formatValue: (n: number) => `${n}`,
+														fill: theme,
+														defaultView: donutStyle,
+														width: '100%',
+														stroke: true,
+														compact: true
+													}}
+												/>
+											</div>
+										{/if}
 									{:else if card.id === 'hardware_software'}
-										<!-- Real Bencho ContextMeter for Hardware & Software -->
-										<div class="ov-bencho-shell">
-											<ReactMount
-												component={ContextMeter}
-												props={{
-													style: 'Bar',
-													title: card.title,
-													items: kindItems,
-													capacity: Math.max(data.stats.total, 1),
-													unitLabel: 'queued projects',
-													formatValue: (v: number) => String(Math.round(v)),
-													fill: theme,
-													width: '100%',
-													stroke: true,
-													showCompact: false
-												}}
-											/>
-										</div>
+										{#if overviewLoading}
+											<div class="ov-sk-meter" aria-busy="true" aria-label="Loading hardware and software mix">
+												<div class="ov-sk-donut-head">
+													<span class="ov-sk-bar ov-sk-card-title"></span>
+													<span class="ov-sk-bar ov-sk-pill-sm"></span>
+												</div>
+												<span class="ov-sk-bar ov-sk-meter-track"></span>
+												<div class="ov-sk-meter-foot">
+													<span class="ov-sk-bar ov-sk-mini-lbl"></span>
+													<span class="ov-sk-bar ov-sk-mini-lbl"></span>
+												</div>
+											</div>
+										{:else}
+											<!-- Real Bencho ContextMeter for Hardware & Software -->
+											<div class="ov-bencho-shell">
+												<ReactMount
+													component={ContextMeter}
+													props={{
+														style: 'Bar',
+														title: card.title,
+														items: kindItems,
+														capacity: Math.max(ovStats.total, 1),
+														unitLabel: 'queued projects',
+														formatValue: (v: number) => String(Math.round(v)),
+														fill: theme,
+														width: '100%',
+														stroke: true,
+														showCompact: false
+													}}
+												/>
+											</div>
+										{/if}
 									{:else if card.component}
 										{@const CustomCard = card.component}
 										<div class="ov-tray">
@@ -785,7 +933,7 @@
 												<div class="ov-head-title"><h2>{card.title}</h2></div>
 											</div>
 											<div class="ov-tray-body">
-												<CustomCard {data} role={activeRole} {theme} />
+												<CustomCard data={customViewData} role={activeRole} {theme} />
 											</div>
 										</div>
 									{/if}
@@ -800,22 +948,39 @@
 					<section class="ov-bottom-grid" style:grid-template-columns={bottomGridCols}>
 						{#each bottomCards as card (card.id)}
 							{#if card.id === 'wait_age'}
-								<div class="ov-bencho-shell">
-									<ReactMount
-										component={BudgetDonut}
-										props={{
-											title: card.title,
-											items: ageItems,
-											totalLabel: formatMedian(data.stats.medianWaitDays),
-											formatValue: (n: number) => `${n}`,
-											fill: theme,
-											defaultView: donutStyle,
-											width: '100%',
-											stroke: true,
-											compact: true
-										}}
-									/>
-								</div>
+								{#if overviewLoading}
+									<div class="ov-sk-donut" aria-busy="true" aria-label="Loading wait aging">
+										<div class="ov-sk-donut-head">
+											<span class="ov-sk-bar ov-sk-card-title"></span>
+											<span class="ov-sk-bar ov-sk-pill-sm"></span>
+										</div>
+										<div class="ov-sk-donut-body">
+											<span class="ov-sk-ring"></span>
+											<div class="ov-sk-legend">
+												<span class="ov-sk-bar"></span>
+												<span class="ov-sk-bar"></span>
+												<span class="ov-sk-bar"></span>
+											</div>
+										</div>
+									</div>
+								{:else}
+									<div class="ov-bencho-shell">
+										<ReactMount
+											component={BudgetDonut}
+											props={{
+												title: card.title,
+												items: ageItems,
+												totalLabel: formatMedian(ovStats.medianWaitDays),
+												formatValue: (n: number) => `${n}`,
+												fill: theme,
+												defaultView: donutStyle,
+												width: '100%',
+												stroke: true,
+												compact: true
+											}}
+										/>
+									</div>
+								{/if}
 							{:else if card.id === 'up_next'}
 								<div class="ov-tray">
 									<div class="ov-tray-head">
@@ -826,10 +991,21 @@
 										<a class="ov-head-link" href="/queue">View full queue →</a>
 									</div>
 									<div class="ov-tray-body">
-										{#if data.upNext.length === 0}
+										{#if overviewLoading}
+											{#each [0, 1, 2, 3, 4] as ri (ri)}
+												<div class="ov-row ov-sk-row" aria-busy="true">
+													<span class="ov-sk-bar ov-sk-thumb"></span>
+													<div class="ov-row-info">
+														<span class="ov-sk-bar ov-sk-row-title" style="width: {52 + ((ri * 19) % 34)}%"></span>
+														<span class="ov-sk-bar ov-sk-row-sub" style="width: {36 + ((ri * 13) % 24)}%"></span>
+													</div>
+													<span class="ov-sk-bar ov-sk-wait"></span>
+												</div>
+											{/each}
+										{:else if ovUpNext.length === 0}
 											<div class="ov-empty">No pending submissions waiting for review.</div>
 										{:else}
-											{#each data.upNext as item (item.id)}
+											{#each ovUpNext as item (item.id)}
 												{@const showCover = Boolean(item.coverImageUrl && !failedCovers[item.id])}
 												<a class="ov-row" href="/review/{encodeURIComponent(item.id)}">
 													<div class="ov-thumb" class:is-hw={item.kind === 'hardware'} class:is-sw={item.kind === 'software'}>
@@ -837,7 +1013,10 @@
 															<img
 																src={item.coverImageUrl}
 																alt=""
-																decoding="sync"
+																width="60"
+																height="34"
+																loading="lazy"
+																decoding="async"
 																onerror={() => {
 																	failedCovers = { ...failedCovers, [item.id]: true };
 																}}
@@ -916,7 +1095,7 @@
 										<div class="ov-head-title"><h2>{card.title}</h2></div>
 									</div>
 									<div class="ov-tray-body">
-										<CustomCard {data} role={activeRole} {theme} />
+										<CustomCard data={customViewData} role={activeRole} {theme} />
 									</div>
 								</div>
 							{/if}
@@ -1692,6 +1871,171 @@
 	.ov-credit a:hover {
 		color: var(--color-fg);
 		text-decoration: underline;
+	}
+
+	/* Overview shimmer skeletons */
+	.ov-sk-bar,
+	.ov-sk-ring {
+		display: block;
+		position: relative;
+		overflow: hidden;
+		background: var(--color-surface-2);
+		border-radius: 6px;
+	}
+	.ov-sk-bar::after,
+	.ov-sk-ring::after {
+		content: '';
+		position: absolute;
+		inset: 0;
+		transform: translateX(-100%);
+		background: linear-gradient(
+			90deg,
+			transparent 0%,
+			color-mix(in srgb, var(--color-fg) 6%, transparent) 50%,
+			transparent 100%
+		);
+		animation: ov-shimmer 1.35s ease-in-out infinite;
+	}
+	@keyframes ov-shimmer {
+		100% {
+			transform: translateX(100%);
+		}
+	}
+	.ov-sk-card {
+		min-height: 92px;
+		justify-content: space-between;
+	}
+	.ov-sk-kpi-lbl {
+		width: 58%;
+		height: 12px;
+	}
+	.ov-sk-kpi-val {
+		width: 42%;
+		height: 28px;
+		border-radius: 8px;
+	}
+	.ov-sk-kpi-sub {
+		width: 72%;
+		height: 10px;
+	}
+	.ov-sk-mini-lbl {
+		width: 66px;
+		height: 10px;
+	}
+	.ov-sk-mini-val {
+		width: 54px;
+		height: 20px;
+		margin-top: 4px;
+	}
+	.ov-sk-chart {
+		min-height: 230px;
+		display: flex;
+		flex-direction: column;
+		justify-content: flex-end;
+		gap: 18px;
+		padding: 18px 8px 8px;
+	}
+	.ov-sk-chart-line {
+		width: 100%;
+		height: 54px;
+		border-radius: 10px;
+		opacity: 0.72;
+	}
+	.ov-sk-chart-line.is-mid {
+		height: 36px;
+		opacity: 0.56;
+	}
+	.ov-sk-chart-line.is-low {
+		height: 22px;
+		opacity: 0.42;
+	}
+	.ov-sk-donut,
+	.ov-sk-meter {
+		width: 100%;
+		background: var(--color-surface);
+		border: 1px solid var(--color-border-strong);
+		border-radius: 16px;
+		padding: 15px 16px;
+		display: flex;
+		flex-direction: column;
+		gap: 14px;
+	}
+	.ov-sk-donut-head {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 10px;
+	}
+	.ov-sk-card-title {
+		width: 46%;
+		height: 14px;
+	}
+	.ov-sk-pill-sm {
+		width: 54px;
+		height: 22px;
+		border-radius: 999px;
+	}
+	.ov-sk-donut-body {
+		display: flex;
+		align-items: center;
+		gap: 18px;
+		padding: 6px 0;
+	}
+	.ov-sk-ring {
+		width: 104px;
+		height: 104px;
+		border-radius: 50%;
+		flex-shrink: 0;
+		background: transparent;
+		border: 16px solid var(--color-surface-2);
+	}
+	.ov-sk-legend {
+		flex: 1;
+		display: flex;
+		flex-direction: column;
+		gap: 10px;
+	}
+	.ov-sk-legend .ov-sk-bar {
+		height: 11px;
+		width: 82%;
+	}
+	.ov-sk-meter-track {
+		width: 100%;
+		height: 18px;
+		border-radius: 999px;
+	}
+	.ov-sk-meter-foot {
+		display: flex;
+		justify-content: space-between;
+	}
+	.ov-sk-row {
+		pointer-events: none;
+	}
+	.ov-sk-thumb {
+		width: 60px;
+		height: 34px;
+		border-radius: 5px;
+		flex-shrink: 0;
+	}
+	.ov-sk-row-title {
+		height: 12px;
+	}
+	.ov-sk-row-sub {
+		height: 9px;
+		margin-top: 5px;
+		opacity: 0.78;
+	}
+	.ov-sk-wait {
+		width: 36px;
+		height: 20px;
+		border-radius: 999px;
+		flex-shrink: 0;
+	}
+	@media (prefers-reduced-motion: reduce) {
+		.ov-sk-bar::after,
+		.ov-sk-ring::after {
+			animation: none;
+		}
 	}
 
 	@media (max-width: 960px) {

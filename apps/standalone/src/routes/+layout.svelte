@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { goto, onNavigate } from '$app/navigation';
+	import { goto, invalidateAll, onNavigate } from '$app/navigation';
 	import '@urtk/workspace/theme.css';
 	import '@urtk/workspace/transitions.css';
 	import BottomNavBar from '$lib/components/BottomNavBar.svelte';
@@ -15,7 +15,19 @@
 
 	let { children } = $props();
 
-	// Smooth native View Transitions between similar workspace routes
+	// Smooth native View Transitions between shared-sidebar docs/settings/config routes;
+	// keep primary workspace tab switches (Home/Queue/Completed) instant without full-viewport snapshot lag.
+	function isPrimaryWorkspaceRoute(path: string | undefined): boolean {
+		if (!path) return false;
+		return (
+			path === '/' ||
+			path === '/queue' ||
+			path === '/queue/' ||
+			path === '/completed' ||
+			path === '/completed/'
+		);
+	}
+
 	onNavigate((navigation) => {
 		if (typeof document === 'undefined') return;
 		const doc = document as Document & {
@@ -24,6 +36,12 @@
 		if (!doc.startViewTransition) return;
 		if (document.documentElement.getAttribute('data-reduced-motion') === 'true') return;
 		if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+
+		const fromPath = navigation.from?.url.pathname;
+		const toPath = navigation.to?.url.pathname;
+		if (isPrimaryWorkspaceRoute(fromPath) && isPrimaryWorkspaceRoute(toPath)) {
+			return;
+		}
 
 		return new Promise((resolve) => {
 			doc.startViewTransition?.(async () => {
@@ -144,8 +162,57 @@
 		window.addEventListener('keydown', onKeydown);
 		mq.addEventListener('change', onSystemChange);
 
+		// Live cross-device sync via Server-Sent Events (pauses while tab is hidden, syncs on focus).
+		let es: EventSource | null = null;
+		let syncTimer: ReturnType<typeof setTimeout> | null = null;
+		let dirtyWhileHidden = false;
+
+		const triggerLiveSync = () => {
+			if (document.visibilityState === 'hidden') {
+				dirtyWhileHidden = true;
+				return;
+			}
+			if (syncTimer) clearTimeout(syncTimer);
+			syncTimer = setTimeout(() => {
+				syncTimer = null;
+				void invalidateAll();
+			}, 250);
+		};
+
+		const onVisibility = () => {
+			if (document.visibilityState === 'visible' && dirtyWhileHidden) {
+				dirtyWhileHidden = false;
+				triggerLiveSync();
+			}
+		};
+
+		if (typeof EventSource !== 'undefined') {
+			es = new EventSource('/api/events');
+			es.addEventListener('change', (ev) => {
+				try {
+					const payload = JSON.parse((ev as MessageEvent).data || '{}') as { topic?: string; shipId?: string };
+					const p = window.location.pathname;
+					if (
+						payload.topic === 'config' ||
+						payload.topic === 'priority' ||
+						((payload.topic === 'queue' || payload.topic === 'completed') &&
+							(p === '/' || p.startsWith('/queue') || p.startsWith('/completed'))) ||
+						(payload.topic === 'ship' && payload.shipId && p.includes(payload.shipId))
+					) {
+						triggerLiveSync();
+					}
+				} catch {
+					// ignore malformed event payload
+				}
+			});
+			document.addEventListener('visibilitychange', onVisibility);
+		}
+
 		return () => {
 			resetChord();
+			if (syncTimer) clearTimeout(syncTimer);
+			es?.close();
+			document.removeEventListener('visibilitychange', onVisibility);
 			window.removeEventListener('urtk-preferences-changed', onPrefsChanged);
 			window.removeEventListener('storage', onStorage);
 			window.removeEventListener('keydown', onKeydown);

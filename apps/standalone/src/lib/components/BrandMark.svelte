@@ -24,13 +24,19 @@
 	);
 
 	let safeWordmarkUrl = $derived(
-		isSafeImageDataUrl(active.wordmarkDataUrl) ? active.wordmarkDataUrl : undefined
+		active.wordmarkDataUrl?.startsWith('/api/config/asset/') || isSafeImageDataUrl(active.wordmarkDataUrl)
+			? active.wordmarkDataUrl
+			: undefined
 	);
 	let safeIconUrl = $derived(
-		isSafeImageDataUrl(active.iconDataUrl) ? active.iconDataUrl : undefined
+		active.iconDataUrl?.startsWith('/api/config/asset/') || isSafeImageDataUrl(active.iconDataUrl)
+			? active.iconDataUrl
+			: undefined
 	);
 	let safeFontUrl = $derived(
-		isSafeFontDataUrl(active.fontDataUrl) ? active.fontDataUrl : null
+		active.fontDataUrl?.startsWith('/api/config/asset/') || isSafeFontDataUrl(active.fontDataUrl)
+			? active.fontDataUrl
+			: null
 	);
 
 	// Register custom font safely via CSS FontFace API (zero inline style injection)

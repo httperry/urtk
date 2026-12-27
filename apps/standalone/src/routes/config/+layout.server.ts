@@ -1,5 +1,4 @@
 import type { LayoutServerLoad } from './$types';
-import { resolveReviewer } from '$lib/server/auth';
 import { engineHealth } from '$lib/server/engine';
 import { getEnvFilePath, listEnvStatuses } from '$lib/server/env-config';
 import { getHwViewerStatusSnapshot } from '$lib/server/hw-viewer-sidecar';
@@ -16,12 +15,12 @@ import {
 	getYswsConfigOverride
 } from '$lib/server/ysws-config-store';
 
-export const load: LayoutServerLoad = async ({ cookies }) => {
+export const load: LayoutServerLoad = async ({ locals }) => {
 	const dbConfigured = isHostConnectorConfigured();
 	const usingMock = !dbConfigured && process.env.URTK_USE_MOCK === '1';
-	await loadExternalModules();
-	const [reviewer, health, rubricItems, engine, hwViewer, loadedModules] = await Promise.all([
-		resolveReviewer(cookies),
+	const reviewer = locals.reviewer;
+	const [, health, rubricItems, engine, hwViewer, loadedModules] = await Promise.all([
+		loadExternalModules(),
 		dbConfigured
 			? checkHostHealth()
 			: Promise.resolve({ configured: false, connected: false }),

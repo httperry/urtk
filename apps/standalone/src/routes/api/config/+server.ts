@@ -1,5 +1,6 @@
 import { json } from '@sveltejs/kit';
 import { isMockDevMode, resolveReviewer } from '$lib/server/auth';
+import { emitLiveEvent } from '$lib/server/live-events';
 import {
 	canManageProgramConfig,
 	getResolvedYswsConfig,
@@ -194,6 +195,7 @@ export const POST: RequestHandler = async ({ request, cookies }) => {
 		}
 	}
 	const resolved = setYswsConfigOverride(candidate);
+	emitLiveEvent('config');
 	return json({
 		ok: true,
 		override: getYswsConfigOverride(),
@@ -209,6 +211,7 @@ export const DELETE: RequestHandler = async ({ cookies }) => {
 		return json({ error: 'Elevated role required to reset program config' }, { status: 403 });
 	}
 	const resolved = setYswsConfigOverride(null);
+	emitLiveEvent('config');
 	return json({
 		ok: true,
 		override: null,

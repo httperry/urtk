@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { onDestroy, onMount, tick } from 'svelte';
-	import { goto } from '$app/navigation';
+	import { goto, preloadData } from '$app/navigation';
 	import { page } from '$app/state';
 
 	const ITEMS = [
@@ -41,6 +41,14 @@
 	const DRAG_DEADZONE = 5;
 
 	let visualActiveHref = $derived<NavHref | null>(dragging && dragTargetHref ? dragTargetHref : activeHref);
+	const preloadedAt = new Map<string, number>();
+	function warmRoute(href: string) {
+		if (href === activeHref) return;
+		const last = preloadedAt.get(href) ?? 0;
+		if (Date.now() - last < 5000) return;
+		preloadedAt.set(href, Date.now());
+		void preloadData(href).catch(() => preloadedAt.delete(href));
+	}
 
 	function getMetrics() {
 		if (!navEl) return null;
@@ -134,7 +142,10 @@
 		animateInd = false;
 		indLeft = clampedLeft;
 		indWidth = clampedW;
-		dragTargetHref = closest.href;
+		if (dragTargetHref !== closest.href) {
+			dragTargetHref = closest.href;
+			warmRoute(closest.href);
+		}
 	}
 
 	function clearSuppressTimer() {
@@ -207,7 +218,20 @@
 		measure(true);
 		const onResize = () => measure(true);
 		window.addEventListener('resize', onResize);
-		return () => window.removeEventListener('resize', onResize);
+		// Warm sibling tab routes once idle so Queue <-> Completed <-> Home feel instant.
+		const idleId =
+			typeof requestIdleCallback === 'function'
+				? requestIdleCallback(() => {
+						for (const item of ITEMS) warmRoute(item.href);
+					})
+				: window.setTimeout(() => {
+						for (const item of ITEMS) warmRoute(item.href);
+					}, 300);
+		return () => {
+			window.removeEventListener('resize', onResize);
+			if (typeof cancelIdleCallback === 'function') cancelIdleCallback(idleId);
+			else window.clearTimeout(idleId);
+		};
 	});
 
 	onDestroy(() => {
@@ -244,10 +268,13 @@
 				<a
 					bind:this={linkEls[item.href]}
 					href={item.href}
+					data-sveltekit-preload-data="hover"
 					draggable="false"
 					class="bn-item"
 					class:is-active={active}
 					aria-current={activeHref === item.href ? 'page' : undefined}
+					onpointerenter={() => warmRoute(item.href)}
+					onpointerdown={() => warmRoute(item.href)}
 					onclick={onLinkClick}
 				>
 					<span class="bn-ico" aria-hidden="true">
@@ -275,16 +302,12 @@
 		height: 78px;
 		z-index: 50;
 		pointer-events: none;
-		backdrop-filter: blur(7px);
-		-webkit-backdrop-filter: blur(7px);
 		background: linear-gradient(
 			to top,
-			color-mix(in srgb, var(--color-bg, #f7f8fa) 82%, transparent) 0%,
-			color-mix(in srgb, var(--color-bg, #f7f8fa) 34%, transparent) 52%,
+			color-mix(in srgb, var(--color-bg, #f7f8fa) 94%, transparent) 0%,
+			color-mix(in srgb, var(--color-bg, #f7f8fa) 62%, transparent) 45%,
 			transparent 100%
 		);
-		mask-image: linear-gradient(to top, #000 0%, #000 28%, transparent 100%);
-		-webkit-mask-image: linear-gradient(to top, #000 0%, #000 28%, transparent 100%);
 	}
 	.bn-dock {
 		position: fixed;
@@ -330,7 +353,7 @@
 		box-shadow: 0 2px 8px rgba(0, 0, 0, 0.16);
 		pointer-events: none;
 		z-index: 0;
-		will-change: transform, width;
+		will-change: transform;
 	}
 	.bn-pill.is-anim {
 		transition:

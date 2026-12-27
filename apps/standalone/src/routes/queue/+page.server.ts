@@ -1,9 +1,8 @@
 import { scoreQueueItem, sortQueueItems } from '$lib/queue-scoring';
-import { resolveReviewer } from '$lib/server/auth';
 import { canManageQueuePriority, getPriorityRule } from '$lib/server/queue-priority';
-import { getYswsConfigOverride } from '$lib/server/ysws-config-store';
+import { getYswsConfigOverrideForSsr } from '$lib/server/ysws-config-store';
 import { store } from '$lib/server/store';
-import { checkHostHealth } from '$lib/server/connector';
+import { checkHostHealth, isHostConnectorConfigured } from '$lib/server/connector';
 import type { PageServerLoad } from './$types';
 
 const ELEVATED_ROLES = new Set([
@@ -16,36 +15,46 @@ const ELEVATED_ROLES = new Set([
 	'admin'
 ]);
 
-export const load: PageServerLoad = async ({ cookies }) => {
-	const [rawItems, dbHealth, reviewer] = await Promise.all([
-		store.listQueue(),
-		checkHostHealth(),
-		resolveReviewer(cookies)
-	]);
-	const usingMock = !dbHealth.configured && process.env.URTK_USE_MOCK === '1';
+export const load: PageServerLoad = async ({ locals }) => {
+	const reviewer = locals.reviewer;
+	const dbConfigured = isHostConnectorConfigured();
+	const usingMock = !dbConfigured && process.env.URTK_USE_MOCK === '1';
 	const priorityRule = getPriorityRule();
 	const roles = reviewer?.roles ?? [];
 	const isElevated = usingMock || roles.some((r) => ELEVATED_ROLES.has(r.toLowerCase()));
 	const viewer = reviewer
 		? { slackId: reviewer.slackId, userId: reviewer.userId, name: reviewer.name }
 		: undefined;
-	const rawSecondPass = isElevated ? await store.listQueue('second_pass') : [];
-	const firstPassRaw = rawItems.filter(
-		(item) => item.stage !== 'second_pass' && item.stage !== 'decided'
+
+	// Stream queue items & health check unawaited so shell + skeleton flush immediately (<10ms local TTFB).
+	const dbHealthPromise = checkHostHealth();
+	const streamedQueue = Promise.all([store.listQueue(), dbHealthPromise]).then(
+		([rawItems, dbHealth]) => {
+			const now = Date.now();
+			const firstPassRaw = rawItems.filter(
+				(item) => item.stage !== 'second_pass' && item.stage !== 'decided'
+			);
+			const rawSecondPass = isElevated
+				? rawItems.filter((item) => item.stage === 'second_pass')
+				: [];
+			return {
+				items: sortQueueItems(
+					firstPassRaw.map((item) => scoreQueueItem(item, priorityRule, now, viewer)),
+					'smart',
+					priorityRule
+				),
+				secondPassItems: sortQueueItems(
+					rawSecondPass.map((item) => scoreQueueItem(item, priorityRule, now, viewer)),
+					'smart',
+					priorityRule
+				),
+				database: dbHealth
+			};
+		}
 	);
-	const prepared = sortQueueItems(
-		firstPassRaw.map((item) => scoreQueueItem(item, priorityRule, Date.now(), viewer)),
-		'smart',
-		priorityRule
-	);
-	const secondPassItems = sortQueueItems(
-		rawSecondPass.map((item) => scoreQueueItem(item, priorityRule, Date.now(), viewer)),
-		'smart',
-		priorityRule
-	);
+
 	return {
-		items: prepared,
-		secondPassItems,
+		streamedQueue,
 		isElevated,
 		priorityRule,
 		roles,
@@ -54,8 +63,8 @@ export const load: PageServerLoad = async ({ cookies }) => {
 		reviewerAvatarUrl: reviewer?.avatarUrl,
 		authSource: reviewer?.source ?? null,
 		canManagePriority: canManageQueuePriority(roles),
-		yswsConfig: getYswsConfigOverride() ?? undefined,
-		database: dbHealth,
+		yswsConfig: getYswsConfigOverrideForSsr(),
+		databaseConfigured: dbConfigured,
 		usingMock
 	};
 };

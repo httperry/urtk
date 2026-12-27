@@ -27,6 +27,7 @@ export interface HostSessionUser {
 	email?: string;
 	slackId?: string;
 	name: string;
+	username?: string;
 	avatarUrl?: string;
 	roles: string[];
 	source: 'session' | 'env';
@@ -101,6 +102,10 @@ export interface HostConnector {
 	): Promise<'ok' | 'not_found' | 'unsupported'>;
 	listCompletedReviews(): Promise<{ items: CompletedReviewItem[]; error?: string }>;
 	getActivitySeries(days?: number): Promise<ActivityPoint[]>;
+	/** Optional request hook for external auth routes (e.g. OAuth login/callback/logout). */
+	handleRequest?(request: Request, url: URL): Promise<Response | null>;
+	/** Optional per-request context wrapper (e.g. AsyncLocalStorage for per-user request isolation). */
+	runWithRequestContext?<T>(userId: string, fn: () => Promise<T>): Promise<T>;
 }
 
 const NOOP_CONNECTOR: HostConnector = {
@@ -168,7 +173,35 @@ export async function getHostConnector(): Promise<HostConnector> {
 	return cachedPromise;
 }
 
+const HEALTH_TTL_MS = 20_000;
+let cachedHealth: { at: number; value: HostHealth } | null = null;
+let inflightHealth: Promise<HostHealth> | null = null;
+
 export async function checkHostHealth(): Promise<HostHealth> {
-	const connector = await getHostConnector();
-	return connector.healthCheck();
+	if (!isHostConnectorConfigured()) {
+		return { configured: false, connected: false };
+	}
+	const now = Date.now();
+	if (cachedHealth && now - cachedHealth.at < HEALTH_TTL_MS) {
+		return cachedHealth.value;
+	}
+	if (inflightHealth) return inflightHealth;
+	inflightHealth = getHostConnector()
+		.then((connector) => connector.healthCheck())
+		.then((value) => {
+			cachedHealth = { at: Date.now(), value };
+			inflightHealth = null;
+			return value;
+		})
+		.catch((err) => {
+			inflightHealth = null;
+			const fallback: HostHealth = {
+				configured: true,
+				connected: false,
+				error: err instanceof Error ? err.message : 'Health check failed'
+			};
+			cachedHealth = { at: Date.now(), value: fallback };
+			return fallback;
+		});
+	return inflightHealth;
 }

@@ -49,14 +49,32 @@ async function postJson<T>(path: string, body: unknown, timeoutMs = 45_000): Pro
 	}
 }
 
+const ENGINE_HEALTH_TTL_MS = 20_000;
+let cachedEngineHealth: { at: number; value: { ok: boolean; service?: string; version?: string } } | null = null;
+let inflightEngineHealth: Promise<{ ok: boolean; service?: string; version?: string }> | null = null;
+
 export async function engineHealth(): Promise<{ ok: boolean; service?: string; version?: string }> {
-	try {
-		const res = await fetch(`${getEngineUrl()}/health`, { signal: AbortSignal.timeout(2_000) });
-		if (!res.ok) return { ok: false };
-		return (await res.json()) as { ok: boolean; service?: string; version?: string };
-	} catch {
-		return { ok: false };
+	const now = Date.now();
+	if (cachedEngineHealth && now - cachedEngineHealth.at < ENGINE_HEALTH_TTL_MS) {
+		return cachedEngineHealth.value;
 	}
+	if (inflightEngineHealth) return inflightEngineHealth;
+	inflightEngineHealth = fetch(`${getEngineUrl()}/health`, { signal: AbortSignal.timeout(1_200) })
+		.then(async (res) => {
+			const value = res.ok
+				? ((await res.json()) as { ok: boolean; service?: string; version?: string })
+				: { ok: false };
+			cachedEngineHealth = { at: Date.now(), value };
+			inflightEngineHealth = null;
+			return value;
+		})
+		.catch(() => {
+			const value = { ok: false };
+			cachedEngineHealth = { at: Date.now(), value };
+			inflightEngineHealth = null;
+			return value;
+		});
+	return inflightEngineHealth;
 }
 
 export function engineInspect(repoUrl: string, commitSha?: string): Promise<EngineInspectResult> {

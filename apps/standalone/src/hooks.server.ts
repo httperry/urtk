@@ -1,5 +1,6 @@
 import type { Handle } from '@sveltejs/kit';
 import { isMockDevMode, resolveReviewer } from '$lib/server/auth';
+import { getHostConnector, isHostConnectorConfigured } from '$lib/server/connector';
 import { proxyToHwViewer } from '$lib/server/hw-viewer-sidecar';
 import { loadExternalModules } from '$lib/server/modules';
 
@@ -84,29 +85,47 @@ export const handle: Handle = async ({ event, resolve }) => {
 		}
 	}
 
-	// Centralized authentication gate outside local dev mock mode
-	const requiresAuth =
-		!isMockDevMode() &&
-		((isApiRoute && !isHealthRoute && !isAuditProjectRoute) || isHwProxyRoute);
-
-	if (requiresAuth) {
-		const reviewer = await resolveReviewer(event.cookies);
-		if (!reviewer) {
-			const isJson = isApiRoute || (event.request.headers.get('accept') || '').includes('application/json');
-			return applySecurityHeaders(
-				new Response(
-					isJson ? JSON.stringify({ error: 'Authentication required' }) : 'Authentication required',
-					{
-						status: 401,
-						headers: {
-							'content-type': isJson ? 'application/json; charset=utf-8' : 'text/plain; charset=utf-8'
-						}
-					}
-				),
-				isHwViewerRoute
-			);
+	// Let an external connector handle optional auth/session routes (e.g. OAuth callback).
+	const connector = isHostConnectorConfigured() ? await getHostConnector() : null;
+	if (connector?.handleRequest) {
+		const handled = await connector.handleRequest(event.request, event.url);
+		if (handled) {
+			return applySecurityHeaders(handled, false);
 		}
 	}
+
+	// Resolve reviewer ONCE per request and share via event.locals (eliminates 2x-3x duplicate auth lookups).
+	const mockDev = isMockDevMode();
+	event.locals.isMockDev = mockDev;
+	const requiresAuth =
+		!mockDev &&
+		((isApiRoute && !isHealthRoute && !isAuditProjectRoute) || isHwProxyRoute);
+
+	const shouldResolveReviewer = !isHealthRoute && !isAuditProjectRoute;
+	const reviewer = shouldResolveReviewer ? await resolveReviewer(event.cookies) : null;
+	event.locals.reviewer = reviewer;
+	const resolvedUserId = reviewer?.userId ?? null;
+
+	if (requiresAuth && !reviewer) {
+		const isJson = isApiRoute || (event.request.headers.get('accept') || '').includes('application/json');
+		return applySecurityHeaders(
+			new Response(
+				isJson ? JSON.stringify({ error: 'Authentication required' }) : 'Authentication required',
+				{
+					status: 401,
+					headers: {
+						'content-type': isJson ? 'application/json; charset=utf-8' : 'text/plain; charset=utf-8'
+					}
+				}
+			),
+			isHwViewerRoute
+		);
+	}
+
+	const runResolved = () =>
+		connector?.runWithRequestContext && resolvedUserId
+			? connector.runWithRequestContext(resolvedUserId, async () => await resolve(event))
+			: resolve(event);
 
 	if (isHwViewerRoute) {
 		const subPath = pathname === '/hw-viewer' ? '/' : pathname.slice('/hw-viewer'.length);
@@ -121,6 +140,6 @@ export const handle: Handle = async ({ event, resolve }) => {
 		return applySecurityHeaders(res, false);
 	}
 
-	const response = await resolve(event);
+	const response = await runResolved();
 	return applySecurityHeaders(response, false);
 };

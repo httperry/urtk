@@ -1513,10 +1513,24 @@
 			if (fallbackSide) lastSideTab = fallbackSide;
 		}
 		try {
-			queue = await adapter.listQueue();
-			const startId = initialShipId ?? queue[0]?.id;
-			if (startId) await openShip(startId);
-			else loading = false;
+			if (initialShipId) {
+				// Start opening the requested ship immediately instead of blocking on the full queue list.
+				const shipTask = openShip(initialShipId);
+				const queueTask = adapter
+					.listQueue()
+					.then((q) => {
+						queue = q;
+					})
+					.catch((err) => {
+						notify(err instanceof Error ? `Failed to load queue: ${err.message}` : 'Failed to load queue');
+					});
+				await Promise.all([shipTask, queueTask]);
+			} else {
+				queue = await adapter.listQueue();
+				const startId = queue[0]?.id;
+				if (startId) await openShip(startId);
+				else loading = false;
+			}
 		} catch (err) {
 			loading = false;
 			notify(err instanceof Error ? `Failed to load queue: ${err.message}` : 'Failed to load queue');
@@ -2986,7 +3000,47 @@
 		<!-- Spacious main tabbed content (expands to ~100% when sidebar is collapsed) -->
 		<main class="main-col" class:is-hidden-by-pb={pinboardDetached && Boolean(ship)}>
 			{#if loading || !ship}
-				<div class="loading">Loading…</div>
+				<div class="rw-sk" aria-busy="true" aria-label="Loading submission">
+					<div class="rw-sk-body">
+						<div class="rw-sk-head">
+							<span class="rw-sk-bar rw-sk-cover"></span>
+							<div class="rw-sk-head-info">
+								<div class="rw-sk-title-row">
+									<span class="rw-sk-bar rw-sk-title"></span>
+									<span class="rw-sk-bar rw-sk-chip"></span>
+									<span class="rw-sk-bar rw-sk-chip is-sm"></span>
+								</div>
+								<span class="rw-sk-bar rw-sk-line"></span>
+								<span class="rw-sk-bar rw-sk-line is-short"></span>
+								<div class="rw-sk-meta-row">
+									<span class="rw-sk-bar rw-sk-maker"></span>
+									<span class="rw-sk-bar rw-sk-link"></span>
+									<span class="rw-sk-bar rw-sk-link"></span>
+								</div>
+							</div>
+						</div>
+						<div class="rw-sk-subtabs">
+							<span class="rw-sk-bar rw-sk-pill"></span>
+							<span class="rw-sk-bar rw-sk-pill is-alt"></span>
+						</div>
+						{#each [0, 1] as ji (ji)}
+							<div class="rw-sk-tray">
+								<div class="rw-sk-tray-head">
+									<span class="rw-sk-bar rw-sk-date"></span>
+									<span class="rw-sk-bar rw-sk-hrs"></span>
+								</div>
+								<div class="rw-sk-tray-body">
+									<span class="rw-sk-bar rw-sk-line"></span>
+									<span class="rw-sk-bar rw-sk-line" style="width: {ji === 0 ? '86%' : '74%'}"></span>
+									<span class="rw-sk-bar rw-sk-line is-short"></span>
+								</div>
+							</div>
+						{/each}
+					</div>
+					<div class="rw-sk-dock">
+						<span class="rw-sk-bar rw-sk-dock-pill"></span>
+					</div>
+				</div>
 			{:else}
 				<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 				<div class="tabs-dock">
@@ -8187,10 +8241,174 @@
 	.sel-popover button:hover {
 		background: var(--color-surface-2);
 	}
-	.loading {
-		padding: 48px;
-		text-align: center;
-		color: var(--color-fg-muted);
+	.rw-sk {
+		position: relative;
+		flex: 1;
+		min-height: 0;
+		overflow: hidden;
+		display: flex;
+		flex-direction: column;
+	}
+	.rw-sk-body {
+		max-width: 920px;
+		width: 100%;
+		margin: 0 auto;
+		padding: 20px 26px 88px;
+		display: flex;
+		flex-direction: column;
+		gap: 18px;
+	}
+	.rw-sk-head {
+		display: flex;
+		gap: 18px;
+		align-items: flex-start;
+	}
+	.rw-sk-cover {
+		width: 168px;
+		height: 98px;
+		border-radius: 12px;
+		flex-shrink: 0;
+	}
+	.rw-sk-head-info {
+		flex: 1;
+		min-width: 0;
+		display: flex;
+		flex-direction: column;
+		gap: 10px;
+		padding-top: 2px;
+	}
+	.rw-sk-title-row {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+	}
+	.rw-sk-title {
+		width: 220px;
+		height: 24px;
+		border-radius: 8px;
+	}
+	.rw-sk-chip {
+		width: 60px;
+		height: 20px;
+		border-radius: 999px;
+	}
+	.rw-sk-chip.is-sm {
+		width: 36px;
+	}
+	.rw-sk-line {
+		width: 92%;
+		height: 12px;
+	}
+	.rw-sk-line.is-short {
+		width: 58%;
+	}
+	.rw-sk-meta-row {
+		display: flex;
+		align-items: center;
+		gap: 10px;
+		margin-top: 2px;
+	}
+	.rw-sk-maker {
+		width: 138px;
+		height: 26px;
+		border-radius: 999px;
+	}
+	.rw-sk-link {
+		width: 68px;
+		height: 22px;
+		border-radius: 999px;
+	}
+	.rw-sk-subtabs {
+		display: flex;
+		gap: 8px;
+	}
+	.rw-sk-pill {
+		width: 78px;
+		height: 30px;
+		border-radius: 999px;
+	}
+	.rw-sk-pill.is-alt {
+		width: 72px;
+		opacity: 0.72;
+	}
+	.rw-sk-tray {
+		background: var(--color-surface-2);
+		border: 1px solid var(--color-border-strong);
+		border-radius: 14px;
+		padding: 5px;
+		display: flex;
+		flex-direction: column;
+		gap: 4px;
+	}
+	.rw-sk-tray-head {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		padding: 8px 12px;
+	}
+	.rw-sk-date {
+		width: 146px;
+		height: 14px;
+	}
+	.rw-sk-hrs {
+		width: 62px;
+		height: 20px;
+		border-radius: 999px;
+	}
+	.rw-sk-tray-body {
+		background: var(--color-surface);
+		border: 1px solid var(--color-border);
+		border-radius: 10px;
+		padding: 18px 16px;
+		display: flex;
+		flex-direction: column;
+		gap: 11px;
+	}
+	.rw-sk-dock {
+		position: absolute;
+		left: 50%;
+		bottom: 18px;
+		transform: translateX(-50%);
+		pointer-events: none;
+	}
+	.rw-sk-dock-pill {
+		width: 320px;
+		height: 40px;
+		border-radius: 999px;
+		border: 1px solid var(--color-border-strong);
+	}
+	.rw-sk-bar {
+		display: block;
+		position: relative;
+		overflow: hidden;
+		background: var(--color-surface-2);
+		border-radius: 6px;
+	}
+	.rw-sk-tray .rw-sk-bar {
+		background: color-mix(in srgb, var(--color-fg) 6%, var(--color-surface));
+	}
+	.rw-sk-bar::after {
+		content: '';
+		position: absolute;
+		inset: 0;
+		transform: translateX(-100%);
+		background: linear-gradient(
+			90deg,
+			transparent 0%,
+			color-mix(in srgb, var(--color-fg) 6%, transparent) 50%,
+			transparent 100%
+		);
+		animation: rw-shimmer 1.35s ease-in-out infinite;
+	}
+	@keyframes rw-shimmer {
+		100% {
+			transform: translateX(100%);
+		}
+	}
+	@media (prefers-reduced-motion: reduce) {
+		.rw-sk-bar::after {
+			animation: none;
+		}
 	}
 	.toast {
 		position: fixed;

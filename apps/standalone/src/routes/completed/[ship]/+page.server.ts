@@ -1,12 +1,11 @@
 import { error } from '@sveltejs/kit';
-import { isMockDevMode, resolveReviewer } from '$lib/server/auth';
 import { buildMockCompletedReviews } from '$lib/server/completed';
 import { isPreventSelfReviewEnabled, isSamePerson } from '$lib/server/self-review';
 import { store } from '$lib/server/store';
 import {
 	canManageProgramConfig,
 	getResolvedYswsConfig,
-	getYswsConfigOverride
+	getYswsConfigOverrideForSsr
 } from '$lib/server/ysws-config-store';
 import type { PageServerLoad } from './$types';
 
@@ -23,15 +22,15 @@ function formatDecisionLabel(
 	return null;
 }
 
-export const load: PageServerLoad = async ({ params, cookies }) => {
-	const [found, reviewer, ownerIdentity] = await Promise.all([
+export const load: PageServerLoad = async ({ params, locals }) => {
+	const reviewer = locals.reviewer;
+	const [found, ownerIdentity] = await Promise.all([
 		store.getShip(params.ship),
-		resolveReviewer(cookies),
 		store.getShipOwnerIdentity(params.ship)
 	]);
 	if (!found) error(404, 'Completed review not found');
 
-	const mockDev = isMockDevMode();
+	const mockDev = locals.isMockDev;
 	const mockItem = mockDev
 		? buildMockCompletedReviews().find((c) => (c.shipId ?? c.id) === params.ship || c.id === params.ship)
 		: undefined;
@@ -51,9 +50,16 @@ export const load: PageServerLoad = async ({ params, cookies }) => {
 
 	return {
 		shipId: params.ship,
+		initialShipPayload: {
+			ship: found.ship,
+			pastProjects: found.pastProjects,
+			rubric: found.rubric,
+			preChecks: found.preChecks,
+			flags: found.flags
+		},
 		reviewerName: reviewer?.name ?? 'You',
 		reviewerAvatarUrl: reviewer?.avatarUrl,
-		yswsConfig: getYswsConfigOverride() ?? undefined,
+		yswsConfig: getYswsConfigOverrideForSsr(),
 		statusLabel,
 		isOwnProject,
 		preventSelfReview,

@@ -1,5 +1,5 @@
-import { json } from '@sveltejs/kit';
 import type { ProjectKind, QueueItem } from '@urtk/types';
+import { jsonWithEtag } from '$lib/server/http-cache';
 import { store } from '$lib/server/store';
 import { getHostConnector, isHostConnectorConfigured } from '$lib/server/connector';
 import { getResolvedYswsConfig } from '$lib/server/ysws-config-store';
@@ -156,13 +156,13 @@ function matchesShip(query: string, item: QueueItem): number {
 	]);
 }
 
-export const GET: RequestHandler = async ({ url }) => {
+export const GET: RequestHandler = async ({ url, request }) => {
 	const query = (url.searchParams.get('q') ?? '').trim();
 	const qLower = query.toLowerCase();
 	const yswsConfig = getResolvedYswsConfig();
 	const visibleGroupIds = new Set(getOrderedSearchGroups(yswsConfig).map((g) => g.id));
 	if (!yswsConfig.search.enabled) {
-		return json({ query, makers: [], ships: [], pages: [] });
+		return jsonWithEtag(request, { query, makers: [], ships: [], pages: [] });
 	}
 	const wantMakers = visibleGroupIds.has('makers');
 	const wantShips = visibleGroupIds.has('ships');
@@ -300,7 +300,7 @@ export const GET: RequestHandler = async ({ url }) => {
 				}))
 		: [];
 
-	return json({
+	return jsonWithEtag(request, {
 		query,
 		makers,
 		ships,

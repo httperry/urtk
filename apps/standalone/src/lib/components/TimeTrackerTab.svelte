@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { onDestroy } from 'svelte';
-	import { PillSwitcher, RollNumber } from '@urtk/workspace';
+	import PillSwitcher from '@urtk/workspace/PillSwitcher';
+	import RollNumber from '@urtk/workspace/RollNumber';
 	import { safeHref } from '$lib/safe-url';
 	import type { TrackerEvidenceReport, ReviewPassLevel } from '$lib/trackers/types';
 

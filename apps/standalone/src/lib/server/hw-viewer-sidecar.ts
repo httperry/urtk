@@ -289,7 +289,7 @@ export async function proxyToHwViewer(
 		const isHtml = (request.headers.get('accept') || '').includes('text/html');
 		if (isHtml) {
 			return new Response(
-				`<!doctype html><html><body style="font-family:system-ui,sans-serif;padding:32px;color:#555;background:transparent"><strong>Hardware viewer unavailable</strong><p style="font-size:13px">${escapeHtml(status.reason || 'Not configured')}</p></body></html>`,
+				`<!doctype html><html><head><meta charset="utf-8"><style>:root{color-scheme:light dark;background:#f8f8fa;color:#52525b}@media(prefers-color-scheme:dark){:root{background:#0c0c0e;color:#a1a1aa}}body{font-family:system-ui,-apple-system,sans-serif;padding:32px;margin:0}strong{color:#18181b;font-size:15px}@media(prefers-color-scheme:dark){strong{color:#f4f4f5}}p{font-size:13px;line-height:1.5;margin:8px 0 0}</style></head><body><strong>Hardware viewer unavailable</strong><p>${escapeHtml(status.reason || 'Not configured')}</p></body></html>`,
 				{ status: 503, headers: { 'content-type': 'text/html; charset=utf-8' } }
 			);
 		}

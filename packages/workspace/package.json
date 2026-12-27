@@ -3,8 +3,13 @@
 	"version": "0.1.0",
 	"license": "MIT",
 	"type": "module",
+	"sideEffects": [
+		"**/*.css"
+	],
 	"exports": {
 		".": "./src/index.ts",
+		"./PillSwitcher": "./src/PillSwitcher.svelte",
+		"./RollNumber": "./src/RollNumber.svelte",
 		"./theme.css": "./src/theme.css",
 		"./transitions.css": "./src/transitions.css"
 	},

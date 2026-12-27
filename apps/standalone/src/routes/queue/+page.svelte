@@ -4,10 +4,13 @@
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import type { ProjectKind, QueueItem } from '@urtk/types';
-	import { PillSwitcher, RollNumber } from '@urtk/workspace';
+	import PillSwitcher from '@urtk/workspace/PillSwitcher';
+	import RollNumber from '@urtk/workspace/RollNumber';
 	import BrandMark from '$lib/components/BrandMark.svelte';
 	import GlobalSearch from '$lib/components/GlobalSearch.svelte';
 	import PageSearchKbd from '$lib/components/PageSearchKbd.svelte';
+	import SkeletonRows from '$lib/components/SkeletonRows.svelte';
+	import { readClientCache, writeClientCache } from '$lib/client-cache';
 	import { loadPreferences } from '$lib/preferences';
 	import {
 		getOrderedQueueKpis,
@@ -322,14 +325,68 @@
 		}
 	}
 
+	// SWR cache: paint cached rows instantly on frame 0 while live queue streams in behind it.
+	interface QueueStreamPayload {
+		items: QueueItem[];
+		secondPassItems: QueueItem[];
+		database: { configured: boolean; connected: boolean; error?: string };
+	}
+	const QUEUE_CACHE_KEY = 'queue';
+	const cachedQueue = browser ? readClientCache<QueueStreamPayload>(QUEUE_CACHE_KEY) : null;
+
+	let rawQueueItems = $state<QueueItem[]>(cachedQueue?.data.items ?? []);
+	let rawSecondPassItems = $state<QueueItem[]>(cachedQueue?.data.secondPassItems ?? []);
+	let queueDatabaseOverride = $state<{ configured: boolean; connected: boolean; error?: string } | null>(
+		cachedQueue?.data.database ?? null
+	);
+	let queueDatabase = $derived(
+		queueDatabaseOverride ?? {
+			configured: Boolean(data.databaseConfigured),
+			connected: Boolean(data.databaseConfigured)
+		}
+	);
+	let queueLoading = $state(!cachedQueue);
+	let queueSyncing = $state(true);
+
+	$effect(() => {
+		const promise = data.streamedQueue;
+		let alive = true;
+		queueSyncing = true;
+		promise
+			.then((payload) => {
+				if (!alive) return;
+				rawQueueItems = payload.items;
+				rawSecondPassItems = payload.secondPassItems;
+				queueDatabaseOverride = payload.database;
+				queueLoading = false;
+				queueSyncing = false;
+				writeClientCache(QUEUE_CACHE_KEY, payload);
+			})
+			.catch((err) => {
+				if (!alive) return;
+				if (!rawQueueItems.length) {
+					queueDatabaseOverride = {
+						configured: Boolean(data.databaseConfigured),
+						connected: false,
+						error: err instanceof Error ? err.message : 'Failed to load queue'
+					};
+				}
+				queueLoading = false;
+				queueSyncing = false;
+			});
+		return () => {
+			alive = false;
+		};
+	});
+
 	// Score & sort strictly according to queue hierarchy
 	let preparedItems = $derived<QueueItem[]>(
-		data.items.map((item: QueueItem) =>
+		rawQueueItems.map((item: QueueItem) =>
 			scoreQueueItem(item, priorityRule, Date.now(), data.viewer, tzOffset)
 		)
 	);
 	let preparedSecondPassItems = $derived<QueueItem[]>(
-		(data.secondPassItems ?? []).map((item: QueueItem) =>
+		rawSecondPassItems.map((item: QueueItem) =>
 			scoreQueueItem(item, priorityRule, Date.now(), data.viewer, tzOffset)
 		)
 	);
@@ -559,10 +616,12 @@
 			<span class="q-crumb">Queue</span>
 			{#if data.usingMock}
 				<span class="q-conn is-mock" title="Using offline mock ships (URTK_USE_MOCK=1)">Demo</span>
-			{:else if !data.database.configured}
+			{:else if !queueDatabase.configured}
 				<span class="q-conn is-off" title="Set URTK_CONNECTOR in apps/standalone/.env">No DB</span>
-			{:else if !data.database.connected}
-				<span class="q-conn is-err" title={data.database.error || 'Database unreachable'}>Offline</span>
+			{:else if !queueDatabase.connected}
+				<span class="q-conn is-err" title={queueDatabase.error || 'Database unreachable'}>Offline</span>
+			{:else if queueSyncing && !queueLoading}
+				<span class="q-conn is-live" title="Refreshing live queue">Syncing…</span>
 			{:else}
 				<span class="q-conn is-live" title="Connected to host database">Live</span>
 			{/if}
@@ -586,7 +645,7 @@
 			{#if data.reviewerName}
 				<a class="q-me" href="/settings" title="{data.reviewerName} — Settings" aria-label="Open settings">
 					{#if data.reviewerAvatarUrl}
-						<img src={data.reviewerAvatarUrl} alt={data.reviewerName} />
+						<img src={data.reviewerAvatarUrl} alt={data.reviewerName} width="28" height="28" decoding="async" />
 					{:else}
 						{initials(data.reviewerName)}
 					{/if}
@@ -831,7 +890,10 @@
 									<img
 										src={item.coverImageUrl}
 										alt=""
-										decoding="sync"
+										width="80"
+										height="45"
+										loading="lazy"
+										decoding="async"
 										onerror={() => {
 											failedCovers = { ...failedCovers, [item.id]: true };
 										}}
@@ -856,7 +918,7 @@
 								<div class="q-proj-sub">
 									<span class="q-maker-inline">
 										{#if item.makerAvatarUrl}
-											<img class="q-avatar" src={item.makerAvatarUrl} alt="" loading="lazy" />
+											<img class="q-avatar" src={item.makerAvatarUrl} alt="" width="16" height="16" loading="lazy" decoding="async" />
 										{:else}
 											<span class="q-avatar q-avatar-init" aria-hidden="true">{initials(item.makerName)}</span>
 										{/if}
@@ -881,7 +943,7 @@
 											{#if showClaimed && item.claimedBy}
 												<span class="q-reviewer-pill" title="Currently being reviewed by {item.claimedBy}">
 													{#if item.claimedByAvatarUrl}
-														<img class="q-reviewer-pfp" src={item.claimedByAvatarUrl} alt="" loading="lazy" />
+														<img class="q-reviewer-pfp" src={item.claimedByAvatarUrl} alt="" width="16" height="16" loading="lazy" decoding="async" />
 													{:else}
 														<span class="q-reviewer-pfp q-reviewer-init" aria-hidden="true">{initials(item.claimedBy)}</span>
 													{/if}
@@ -942,18 +1004,20 @@
 					</div>
 				{/snippet}
 
-				<!-- Checklist-style cards stack -->
-				{#if expressItems.length === 0 && pagedMainItems.length === 0}
+				<!-- Checklist-style cards stack (renders skeleton instantly while streaming) -->
+				{#if queueLoading}
+					<SkeletonRows groups={2} rowsPerGroup={5} />
+				{:else if expressItems.length === 0 && pagedMainItems.length === 0}
 					<section class="q-tray">
 						<div class="q-empty">
-							{#if !data.database.configured && !data.usingMock}
+							{#if !queueDatabase.configured && !data.usingMock}
 								<h2>No database connected</h2>
 								<p>
 									Set <code>URTK_CONNECTOR</code> in <code>apps/standalone/.env</code> to load live ships from your host connector, or run with <code>URTK_USE_MOCK=1</code> for sample data
 								</p>
-							{:else if data.database.configured && !data.database.connected}
+							{:else if queueDatabase.configured && !queueDatabase.connected}
 								<h2>Can't reach PostgreSQL</h2>
-								<p>{data.database.error || 'Verify that your host database connector is reachable'}</p>
+								<p>{queueDatabase.error || 'Verify that your host database connector is reachable'}</p>
 							{:else if queuePass === 'second_pass' && preparedSecondPassItems.length === 0}
 								<h2>No second-pass ships</h2>
 								<p>No submissions are currently held for second-pass review</p>
@@ -1236,7 +1300,7 @@
 		border-radius: 14px;
 	}
 	.q-inner {
-		max-width: 1040px;
+		max-width: 1180px;
 		margin: 0 auto;
 		padding: 26px 24px 96px;
 		display: flex;
@@ -1298,8 +1362,8 @@
 		background: var(--color-surface);
 		border: 1px solid var(--color-border);
 		border-radius: 10px;
-		padding: 9px 14px 10px;
-		min-width: 112px;
+		padding: 8px 11px 9px;
+		min-width: 90px;
 		display: flex;
 		flex-direction: column;
 		justify-content: space-between;
@@ -1709,6 +1773,8 @@
 		color: inherit;
 		border-bottom: 1px solid var(--color-border);
 		transition: background-color 110ms ease;
+		content-visibility: auto;
+		contain-intrinsic-size: auto 64px;
 	}
 	.q-item:last-child {
 		border-bottom: 0;

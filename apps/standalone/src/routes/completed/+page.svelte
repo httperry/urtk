@@ -4,10 +4,13 @@
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import type { ProjectKind } from '@urtk/types';
-	import { PillSwitcher, RollNumber } from '@urtk/workspace';
+	import PillSwitcher from '@urtk/workspace/PillSwitcher';
+	import RollNumber from '@urtk/workspace/RollNumber';
 	import BrandMark from '$lib/components/BrandMark.svelte';
 	import GlobalSearch from '$lib/components/GlobalSearch.svelte';
 	import PageSearchKbd from '$lib/components/PageSearchKbd.svelte';
+	import SkeletonRows from '$lib/components/SkeletonRows.svelte';
+	import { readClientCache, writeClientCache } from '$lib/client-cache';
 	import { loadPreferences } from '$lib/preferences';
 	import { toLocalDayBucket } from '$lib/queue-scoring';
 	import { resolveYswsConfig, type YswsConfigOverride } from '$lib/ysws-config';
@@ -165,7 +168,56 @@
 		syncUrl();
 	}
 
-	let allItems = $derived<CompletedReviewItem[]>(data.items ?? []);
+	// SWR cache: paint cached rows instantly on frame 0 while live completed reviews stream in.
+	interface CompletedStreamPayload {
+		items: CompletedReviewItem[];
+		completedError: string | null;
+		source: string;
+		database: { configured: boolean; connected: boolean; error?: string };
+	}
+	const COMPLETED_CACHE_KEY = 'completed';
+	const cachedCompleted = browser ? readClientCache<CompletedStreamPayload>(COMPLETED_CACHE_KEY) : null;
+
+	let allItems = $state<CompletedReviewItem[]>(cachedCompleted?.data.items ?? []);
+	let completedError = $state<string | null>(cachedCompleted?.data.completedError ?? null);
+	let completedDatabaseOverride = $state<{ configured: boolean; connected: boolean; error?: string } | null>(
+		cachedCompleted?.data.database ?? null
+	);
+	let completedDatabase = $derived(
+		completedDatabaseOverride ?? {
+			configured: Boolean(data.databaseConfigured),
+			connected: Boolean(data.databaseConfigured)
+		}
+	);
+	let completedLoading = $state(!cachedCompleted);
+	let completedSyncing = $state(true);
+
+	$effect(() => {
+		const promise = data.streamedCompleted;
+		let alive = true;
+		completedSyncing = true;
+		promise
+			.then((payload) => {
+				if (!alive) return;
+				allItems = payload.items ?? [];
+				completedError = payload.completedError ?? null;
+				completedDatabaseOverride = payload.database;
+				completedLoading = false;
+				completedSyncing = false;
+				writeClientCache(COMPLETED_CACHE_KEY, payload);
+			})
+			.catch((err) => {
+				if (!alive) return;
+				if (!allItems.length) {
+					completedError = err instanceof Error ? err.message : 'Failed to load completed reviews';
+				}
+				completedLoading = false;
+				completedSyncing = false;
+			});
+		return () => {
+			alive = false;
+		};
+	});
 
 	let stats = $derived.by(() => {
 		let returned = 0;
@@ -193,15 +245,18 @@
 			return true;
 		});
 
-		// Always newest date first; inside the same date, follow dayOrder
-		return [...list].sort((a, b) => {
-			const da = toLocalDayBucket(a.completedAt, tzOffset);
-			const db = toLocalDayBucket(b.completedAt, tzOffset);
-			if (da !== db) return db.localeCompare(da);
-			const ta = Date.parse(a.completedAt) || 0;
-			const tb = Date.parse(b.completedAt) || 0;
-			return dayOrder === 'newest' ? tb - ta : ta - tb;
-		});
+		// Schwartzian transform: compute day bucket + timestamp once per item instead of O(N log N).
+		return list
+			.map((item) => ({
+				item,
+				bucket: toLocalDayBucket(item.completedAt, tzOffset),
+				ts: Date.parse(item.completedAt) || 0
+			}))
+			.sort((a, b) => {
+				if (a.bucket !== b.bucket) return b.bucket.localeCompare(a.bucket);
+				return dayOrder === 'newest' ? b.ts - a.ts : a.ts - b.ts;
+			})
+			.map((x) => x.item);
 	});
 
 	let totalPages = $derived(Math.max(1, Math.ceil(filteredItems.length / pageSize)));
@@ -346,10 +401,12 @@
 			<span class="c-crumb">Completed</span>
 			{#if data.usingMock}
 				<span class="c-conn is-mock" title="Using offline mock completed reviews (URTK_USE_MOCK=1)">Demo</span>
-			{:else if !data.database.configured}
+			{:else if !completedDatabase.configured}
 				<span class="c-conn is-off" title="Set URTK_CONNECTOR in apps/standalone/.env">No DB</span>
-			{:else if !data.database.connected || data.completedError}
-				<span class="c-conn is-err" title={data.completedError || data.database.error || 'Database unreachable'}>Offline</span>
+			{:else if !completedDatabase.connected || completedError}
+				<span class="c-conn is-err" title={completedError || completedDatabase.error || 'Database unreachable'}>Offline</span>
+			{:else if completedSyncing && !completedLoading}
+				<span class="c-conn is-live" title="Refreshing live completed reviews">Syncing…</span>
 			{:else}
 				<span class="c-conn is-live" title="Connected to host database (read-only)">Live</span>
 			{/if}
@@ -373,7 +430,7 @@
 			{#if data.reviewerName}
 				<a class="c-me" href="/settings" title="{data.reviewerName} — Settings" aria-label="Open settings">
 					{#if data.reviewerAvatarUrl}
-						<img src={data.reviewerAvatarUrl} alt={data.reviewerName} />
+						<img src={data.reviewerAvatarUrl} alt={data.reviewerName} width="28" height="28" decoding="async" />
 					{:else}
 						{initials(data.reviewerName)}
 					{/if}
@@ -562,7 +619,10 @@
 									<img
 										src={item.coverImageUrl}
 										alt=""
+										width="80"
+										height="45"
 										loading="lazy"
+										decoding="async"
 										onerror={() => {
 											failedCovers = { ...failedCovers, [item.id]: true };
 										}}
@@ -586,7 +646,7 @@
 								<div class="c-proj-sub">
 									<span class="c-person-inline">
 										{#if item.makerAvatarUrl}
-											<img class="c-avatar" src={item.makerAvatarUrl} alt="" loading="lazy" />
+											<img class="c-avatar" src={item.makerAvatarUrl} alt="" width="16" height="16" loading="lazy" decoding="async" />
 										{:else}
 											<span class="c-avatar c-avatar-init" aria-hidden="true">{initials(item.makerName)}</span>
 										{/if}
@@ -597,7 +657,7 @@
 
 									<span class="c-person-inline" title="Main (1st pass) reviewer: {item.reviewerName}">
 										{#if item.reviewerAvatarUrl}
-											<img class="c-avatar is-rev" src={item.reviewerAvatarUrl} alt="" loading="lazy" />
+											<img class="c-avatar is-rev" src={item.reviewerAvatarUrl} alt="" width="16" height="16" loading="lazy" decoding="async" />
 										{:else}
 											<span class="c-avatar c-avatar-rev" aria-hidden="true">{initials(item.reviewerName)}</span>
 										{/if}
@@ -638,18 +698,20 @@
 					</a>
 				{/snippet}
 
-				<!-- Date-grouped nested tray cards -->
-				{#if dayGroups.length === 0}
+				<!-- Date-grouped nested tray cards (renders skeleton instantly while streaming) -->
+				{#if completedLoading}
+					<SkeletonRows groups={2} rowsPerGroup={5} showOrderIndex={true} />
+				{:else if dayGroups.length === 0}
 					<section class="c-tray">
 						<div class="c-empty">
-							{#if !data.database.configured && !data.usingMock}
+							{#if !completedDatabase.configured && !data.usingMock}
 								<h2>No database connected</h2>
 								<p>
 									Set <code>URTK_CONNECTOR</code> in <code>apps/standalone/.env</code> to load live completed reviews from your host connector, or run with <code>URTK_USE_MOCK=1</code> for sample data
 								</p>
-							{:else if data.completedError}
+							{:else if completedError}
 								<h2>Can't reach PostgreSQL</h2>
-								<p>{data.completedError}</p>
+								<p>{completedError}</p>
 							{:else if allItems.length === 0}
 								<h2>No completed reviews yet</h2>
 								<p>Finished reviews (returned, 2nd-pass approved, rejected, or awaiting 2nd pass) will appear here grouped by date</p>
@@ -1239,6 +1301,8 @@
 		color: inherit;
 		border-bottom: 1px solid var(--color-border);
 		transition: background-color 110ms ease;
+		content-visibility: auto;
+		contain-intrinsic-size: auto 66px;
 	}
 	.c-item:last-child {
 		border-bottom: 0;

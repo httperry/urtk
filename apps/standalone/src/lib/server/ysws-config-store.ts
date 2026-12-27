@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import {
@@ -81,6 +81,40 @@ export function getYswsConfigOverride(): YswsConfigOverride | null {
 export function getResolvedYswsConfig(): YswsConfig {
 	ensureLoaded();
 	return resolveYswsConfig(savedOverride ?? undefined);
+}
+
+function assetUrlIfData(kind: 'icon' | 'wordmark' | 'font', raw?: string): string | undefined {
+	if (!raw) return undefined;
+	if (raw.startsWith('data:')) {
+		const ver = createHash('sha256').update(raw).digest('base64url').slice(0, 10);
+		return `/api/config/asset/${kind}?v=${ver}`;
+	}
+	return raw;
+}
+
+/**
+ * Returns branding metadata stripped of multi-hundred-KB inline base64 payloads.
+ * Uploaded icons, wordmarks, and fonts are served via immutable cached asset routes.
+ */
+export function getBrandingForSsr(): YswsConfig['branding'] {
+	const { branding } = getResolvedYswsConfig();
+	return {
+		mode: branding.mode,
+		name: branding.name,
+		iconDataUrl: assetUrlIfData('icon', branding.iconDataUrl),
+		wordmarkDataUrl: assetUrlIfData('wordmark', branding.wordmarkDataUrl),
+		fontFamily: branding.fontFamily,
+		fontDataUrl: assetUrlIfData('font', branding.fontDataUrl)
+	};
+}
+
+export function getYswsConfigOverrideForSsr(): YswsConfigOverride | undefined {
+	ensureLoaded();
+	if (!savedOverride) return undefined;
+	return {
+		...savedOverride,
+		branding: getBrandingForSsr()
+	};
 }
 
 export function setYswsConfigOverride(

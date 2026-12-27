@@ -5,13 +5,14 @@ import {
 	type PriorityFilterRule
 } from '$lib/queue-scoring';
 import { resolveReviewer } from '$lib/server/auth';
+import { jsonWithEtag } from '$lib/server/http-cache';
+import { emitLiveEvent } from '$lib/server/live-events';
 import { canManageQueuePriority, getPriorityRule, setPriorityRule } from '$lib/server/queue-priority';
 import type { RequestHandler } from './$types';
 
-export const GET: RequestHandler = async ({ cookies }) => {
-	const reviewer = await resolveReviewer(cookies);
-	const roles = reviewer?.roles ?? [];
-	return json({
+export const GET: RequestHandler = async ({ request, locals }) => {
+	const roles = locals.reviewer?.roles ?? [];
+	return jsonWithEtag(request, {
 		rule: getPriorityRule(),
 		roles,
 		canManagePriority: canManageQueuePriority(roles)
@@ -53,6 +54,7 @@ export const POST: RequestHandler = async ({ request, cookies }) => {
 	};
 	const label = describePriorityRule(cleaned);
 	const saved = label ? setPriorityRule({ ...cleaned, label }) : setPriorityRule(null);
+	emitLiveEvent('priority');
 	return json({ rule: saved });
 };
 
@@ -66,5 +68,6 @@ export const DELETE: RequestHandler = async ({ cookies }) => {
 		);
 	}
 	setPriorityRule(null);
+	emitLiveEvent('priority');
 	return json({ rule: null });
 };

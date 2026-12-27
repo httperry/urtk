@@ -1,13 +1,8 @@
 import { EXPRESS_QUEUE_CAP, scoreQueueItem, sortQueueItems } from '$lib/queue-scoring';
-import { resolveReviewer } from '$lib/server/auth';
 import { canManageQueuePriority, getPriorityRule } from '$lib/server/queue-priority';
-import { getYswsConfigOverride } from '$lib/server/ysws-config-store';
+import { getYswsConfigOverrideForSsr } from '$lib/server/ysws-config-store';
 import { store } from '$lib/server/store';
-import {
-	checkHostHealth,
-	getHostConnector,
-	type ActivityPoint
-} from '$lib/server/connector';
+import { checkHostHealth, getHostConnector, isHostConnectorConfigured, type ActivityPoint } from '$lib/server/connector';
 import type { PageServerLoad } from './$types';
 
 function computeMedian(values: number[]): number {
@@ -49,100 +44,138 @@ function buildDemoActivitySeries(days = 30): ActivityPoint[] {
 	return out;
 }
 
-export const load: PageServerLoad = async ({ cookies }) => {
-	const [rawItems, dbHealth, reviewer] = await Promise.all([
-		store.listQueue(),
-		checkHostHealth(),
-		resolveReviewer(cookies)
-	]);
-	const usingMock = !dbHealth.configured && process.env.URTK_USE_MOCK === '1';
-	const activitySeries = dbHealth.connected
-		? await (await getHostConnector()).getActivitySeries(30)
-		: usingMock
-			? buildDemoActivitySeries(30)
-			: [];
-
+export const load: PageServerLoad = async ({ locals }) => {
+	const reviewer = locals.reviewer;
+	const dbConfigured = isHostConnectorConfigured();
+	const usingMock = !dbConfigured && process.env.URTK_USE_MOCK === '1';
 	const priorityRule = getPriorityRule();
 	const roles = reviewer?.roles ?? [];
 	const canManagePriority = canManageQueuePriority(roles);
 	const viewer = reviewer
 		? { slackId: reviewer.slackId, userId: reviewer.userId, name: reviewer.name }
 		: undefined;
-	const items = sortQueueItems(
-		rawItems.map((item) => scoreQueueItem(item, priorityRule, Date.now(), viewer)),
-		'smart',
-		priorityRule
-	);
 
-	// True express count preserves overflow beyond the top-10 display limit
-	const expressShown = items.filter((i) => i.isExpressResub).length;
-	const expressOverflow = items.filter((i) => i.isExpressOverflow).length;
-	const expressTotal = expressShown + expressOverflow;
+	// Stream overview metrics, queue preview, activity series & health check unawaited
+	// so the shell + shimmer skeletons (or cached SWR snapshot) flush immediately.
+	const streamedOverview = Promise.all([
+		store.listQueue(),
+		checkHostHealth(),
+		getHostConnector()
+			.then((c) => (c.isConfigured() ? c.getActivitySeries(30) : []))
+			.catch(() => [])
+	]).then(([rawItems, dbHealth, rawActivity]) => {
+		const activitySeries = dbHealth.connected
+			? rawActivity
+			: usingMock
+				? buildDemoActivitySeries(30)
+				: [];
 
-	const resubCount = items.filter((i) => i.shipType === 'resubmission').length;
-	const resubLow = items.filter((i) => i.shipType === 'resubmission' && i.returnSeverity === 'low').length;
-	const resubMed = items.filter(
-		(i) => i.shipType === 'resubmission' && (i.returnSeverity === 'medium' || !i.returnSeverity)
-	).length;
-	const resubHigh = items.filter((i) => i.shipType === 'resubmission' && i.returnSeverity === 'high').length;
-	const hardwareCount = items.filter((i) => i.kind === 'hardware').length;
-	const softwareCount = items.filter((i) => i.kind === 'software').length;
-	const flaggedCount = items.filter((i) => i.flagCount > 0).length;
-	const highFlagCount = items.filter((i) => i.highFlagCount > 0).length;
-	const claimedCount = items.filter((i) => Boolean(i.claimedBy)).length;
-	const secondPassReady = items.filter((i) => i.reviewStage === 'first_pass').length;
-	const waits = items.map((i) => i.daysQueued ?? 0);
-	const medianWaitDays = computeMedian(waits);
-	const oldestWaitDays = waits.length > 0 ? Math.max(...waits) : 0;
+		const items = sortQueueItems(
+			rawItems.map((item) => scoreQueueItem(item, priorityRule, Date.now(), viewer)),
+			'smart',
+			priorityRule
+		);
 
-	const ageBuckets = [
-		{ label: 'Under 7d', count: waits.filter((d) => d < 7).length, color: '#22c55e' },
-		{ label: '7–30d', count: waits.filter((d) => d >= 7 && d < 30).length, color: '#f59e0b' },
-		{ label: 'Over 30d', count: waits.filter((d) => d >= 30).length, color: '#f43f5e' }
-	];
+		// Single-pass stats fold over items (avoids 10+ separate filter iterations)
+		let expressShown = 0;
+		let expressOverflow = 0;
+		let resubCount = 0;
+		let resubLow = 0;
+		let resubMed = 0;
+		let resubHigh = 0;
+		let hardwareCount = 0;
+		let softwareCount = 0;
+		let flaggedCount = 0;
+		let highFlagCount = 0;
+		let claimedCount = 0;
+		let secondPassReady = 0;
+		let ageUnder7 = 0;
+		let age7to30 = 0;
+		let ageOver30 = 0;
+		let oldestWaitDays = 0;
+		const tierCounts = [0, 0, 0, 0];
+		const waits: number[] = [];
 
-	const tierBuckets = [
-		{ label: 'Tier 1', short: 'T1', count: items.filter((i) => i.tier === 1).length, color: '#22c55e' },
-		{ label: 'Tier 2', short: 'T2', count: items.filter((i) => i.tier === 2).length, color: '#6366f1' },
-		{ label: 'Tier 3', short: 'T3', count: items.filter((i) => i.tier === 3).length, color: '#f59e0b' },
-		{ label: 'Tier 4', short: 'T4', count: items.filter((i) => i.tier === 4).length, color: '#f43f5e' }
-	];
+		for (const i of items) {
+			if (i.isExpressResub) expressShown++;
+			if (i.isExpressOverflow) expressOverflow++;
+			if (i.shipType === 'resubmission') {
+				resubCount++;
+				if (i.returnSeverity === 'low') resubLow++;
+				else if (i.returnSeverity === 'high') resubHigh++;
+				else resubMed++;
+			}
+			if (i.kind === 'hardware') hardwareCount++;
+			else if (i.kind === 'software') softwareCount++;
+			if (i.flagCount > 0) flaggedCount++;
+			if (i.highFlagCount > 0) highFlagCount++;
+			if (i.claimedBy) claimedCount++;
+			if (i.reviewStage === 'first_pass') secondPassReady++;
+			const w = i.daysQueued ?? 0;
+			waits.push(w);
+			if (w > oldestWaitDays) oldestWaitDays = w;
+			if (w < 7) ageUnder7++;
+			else if (w < 30) age7to30++;
+			else ageOver30++;
+			if (i.tier && i.tier >= 1 && i.tier <= 4) tierCounts[i.tier - 1]++;
+		}
+		const expressTotal = expressShown + expressOverflow;
+		const medianWaitDays = computeMedian(waits);
+
+		const ageBuckets = [
+			{ label: 'Under 7d', count: ageUnder7, color: '#22c55e' },
+			{ label: '7–30d', count: age7to30, color: '#f59e0b' },
+			{ label: 'Over 30d', count: ageOver30, color: '#f43f5e' }
+		];
+
+		const tierBuckets = [
+			{ label: 'Tier 1', short: 'T1', count: tierCounts[0], color: '#22c55e' },
+			{ label: 'Tier 2', short: 'T2', count: tierCounts[1], color: '#6366f1' },
+			{ label: 'Tier 3', short: 'T3', count: tierCounts[2], color: '#f59e0b' },
+			{ label: 'Tier 4', short: 'T4', count: tierCounts[3], color: '#f43f5e' }
+		];
+
+		return {
+			upNext: items.slice(0, 5).map(({ projectDescription: _desc, scoreBreakdown: _sb, ...slim }) => slim),
+			ageBuckets,
+			tierBuckets,
+			activitySeries,
+			activityIsDemo: !dbHealth.connected && usingMock,
+			stats: {
+				total: items.length,
+				expressShown,
+				expressOverflow,
+				expressTotal,
+				expressDisplayLimit: EXPRESS_QUEUE_CAP,
+				resubCount,
+				resubLow,
+				resubMed,
+				resubHigh,
+				freshCount: Math.max(0, items.length - resubCount),
+				hardwareCount,
+				softwareCount,
+				flaggedCount,
+				highFlagCount,
+				claimedCount,
+				secondPassReady,
+				medianWaitDays,
+				oldestWaitDays,
+				reviewed30d: dbHealth.stats?.reviewed30d ?? null
+			},
+			database: dbHealth
+		};
+	});
 
 	return {
+		streamedOverview,
 		roleView: inferRoleView(roles, canManagePriority),
 		roles,
 		canManagePriority,
 		hasActivePriorityRule: Boolean(priorityRule),
-		upNext: items.slice(0, 5),
-		ageBuckets,
-		tierBuckets,
-		activitySeries,
-		activityIsDemo: !dbHealth.connected && usingMock,
-		stats: {
-			total: items.length,
-			expressShown,
-			expressOverflow,
-			expressTotal,
-			expressDisplayLimit: EXPRESS_QUEUE_CAP,
-			resubCount,
-			resubLow,
-			resubMed,
-			resubHigh,
-			freshCount: Math.max(0, items.length - resubCount),
-			hardwareCount,
-			softwareCount,
-			flaggedCount,
-			highFlagCount,
-			claimedCount,
-			secondPassReady,
-			medianWaitDays,
-			oldestWaitDays,
-			reviewed30d: dbHealth.stats?.reviewed30d ?? null
-		},
 		reviewerName: reviewer?.name,
 		reviewerAvatarUrl: reviewer?.avatarUrl,
-		yswsConfig: getYswsConfigOverride() ?? undefined,
-		database: dbHealth,
+		yswsConfig: getYswsConfigOverrideForSsr(),
+		databaseConfigured: dbConfigured,
 		usingMock
 	};
 };

@@ -5,6 +5,7 @@ import {
 	isSelfReviewBlockedForShip,
 	SELF_REVIEW_BLOCKED_ERROR
 } from '$lib/server/self-review';
+import { emitLiveEvent } from '$lib/server/live-events';
 import { store } from '$lib/server/store';
 import { ShipAlreadyDecidedError } from '$lib/server/connector';
 import { canManageProgramConfig } from '$lib/server/ysws-config-store';
@@ -119,6 +120,8 @@ export const POST: RequestHandler = async ({ params, request, cookies }) => {
 			{ allowOverride: isElevated }
 		);
 		if (!ok) return json({ error: 'Ship not found' }, { status: 404 });
+		emitLiveEvent('queue', params.id);
+		emitLiveEvent('completed', params.id);
 		return json({ ok: true });
 	} catch (err) {
 		if (err instanceof ShipAlreadyDecidedError) {

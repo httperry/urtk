@@ -5,6 +5,7 @@ import {
 	isSelfReviewBlockedForShip,
 	SELF_REVIEW_BLOCKED_ERROR
 } from '$lib/server/self-review';
+import { emitLiveEvent } from '$lib/server/live-events';
 import { store } from '$lib/server/store';
 import type { RequestHandler } from './$types';
 
@@ -74,6 +75,8 @@ export const POST: RequestHandler = async ({ params, request, cookies }) => {
 		details
 	});
 	if (!flag) return json({ error: 'Ship not found' }, { status: 404 });
+	emitLiveEvent('queue', params.id);
+	emitLiveEvent('ship', params.id);
 	return json({ flag }, { status: 201 });
 };
 
@@ -100,5 +103,7 @@ export const PATCH: RequestHandler = async ({ params, request, cookies }) => {
 	}
 	const ok = await store.resolveFlag(params.id, flagId.trim());
 	if (!ok) return json({ error: 'Flag not found' }, { status: 404 });
+	emitLiveEvent('queue', params.id);
+	emitLiveEvent('ship', params.id);
 	return json({ ok: true });
 };

@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
-	import { onMount } from 'svelte';
+	import { onMount, untrack } from 'svelte';
 	import type { ShipSnapshot } from '@urtk/types';
 	import { ReviewWorkspace } from '@urtk/workspace';
 	import TimeTrackerTab from '$lib/components/TimeTrackerTab.svelte';
@@ -22,7 +22,14 @@
 	} from '$lib/ysws-config';
 
 	let { data } = $props();
-	const adapter = createHttpAdapter();
+	const adapter = createHttpAdapter({
+		initialShipPayload: untrack(() => data.initialShipPayload)
+	});
+	$effect(() => {
+		if (data.initialShipPayload) {
+			adapter.seedShip(data.initialShipPayload);
+		}
+	});
 	let prefs = $state<UserPreferences>({
 		...DEFAULT_PREFERENCES,
 		shortcuts: { ...DEFAULT_PREFERENCES.shortcuts }

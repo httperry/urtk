@@ -10,21 +10,42 @@ import type {
 	ShipSnapshot,
 	SlackEmojiMap
 } from '@urtk/types';
+import { clearClientCache, readClientCache, writeClientCache } from './client-cache';
 
 const MAX_SHIP_CACHE_ENTRIES = 25;
+
+export interface ShipCachePayload {
+	ship: ShipSnapshot;
+	pastProjects?: PastProject[];
+	rubric?: RubricItem[];
+	preChecks?: PreCheckResult[];
+	flags?: ReviewFlag[];
+}
+
+interface CachedShipEntry {
+	ship: ShipSnapshot;
+	pastProjects: PastProject[];
+	rubric?: RubricItem[];
+	preChecks: PreCheckResult[];
+	flags: ReviewFlag[];
+	freshFromSeed: boolean;
+	freshFlags: boolean;
+}
 
 /**
  * Browser-side ReviewAdapter backed by @urtk/standalone's server API routes
  * (which delegate to the configured host connector via `URTK_CONNECTOR`).
+ * Accepts an optional SSR-seeded `initialShipPayload` to eliminate the duplicate
+ * first-load fetch and persists snapshots in the SWR client cache.
  */
-export function createHttpAdapter(options: { emojisEndpoint?: string } = {}): ReviewAdapter {
-	const shipCache = new Map<string, { ship: ShipSnapshot; pastProjects: PastProject[]; preChecks: PreCheckResult[]; flags: ReviewFlag[] }>();
+export function createHttpAdapter(
+	options: { emojisEndpoint?: string; initialShipPayload?: ShipCachePayload | null } = {}
+): ReviewAdapter & { seedShip: (payload: ShipCachePayload) => void } {
+	const shipCache = new Map<string, CachedShipEntry>();
+	const rubricCache = new Map<string, RubricItem[]>();
 	const emojisEndpoint = options.emojisEndpoint?.trim() || '';
 
-	function setCachedShip(
-		shipId: string,
-		entry: { ship: ShipSnapshot; pastProjects: PastProject[]; preChecks: PreCheckResult[]; flags: ReviewFlag[] }
-	) {
+	function setCachedShip(shipId: string, entry: CachedShipEntry) {
 		if (shipCache.has(shipId)) {
 			shipCache.delete(shipId);
 		} else if (shipCache.size >= MAX_SHIP_CACHE_ENTRIES) {
@@ -34,7 +55,29 @@ export function createHttpAdapter(options: { emojisEndpoint?: string } = {}): Re
 		shipCache.set(shipId, entry);
 	}
 
+	function seedShip(payload: ShipCachePayload) {
+		const shipId = payload.ship.id;
+		setCachedShip(shipId, {
+			ship: payload.ship,
+			pastProjects: payload.pastProjects ?? [],
+			rubric: payload.rubric,
+			preChecks: payload.preChecks ?? [],
+			flags: payload.flags ?? [],
+			freshFromSeed: true,
+			freshFlags: true
+		});
+		if (Array.isArray(payload.rubric) && payload.rubric.length > 0) {
+			rubricCache.set(payload.ship.kind, payload.rubric);
+		}
+		writeClientCache(`ship:${shipId}`, payload);
+	}
+
+	if (options.initialShipPayload) {
+		seedShip(options.initialShipPayload);
+	}
+
 	return {
+		seedShip,
 		async listQueue(): Promise<QueueItem[]> {
 			const res = await fetch('/api/ships');
 			if (!res.ok) return [];
@@ -42,20 +85,60 @@ export function createHttpAdapter(options: { emojisEndpoint?: string } = {}): Re
 			return data.items ?? [];
 		},
 		async loadShip(shipId: string): Promise<ShipSnapshot> {
+			const existing = shipCache.get(shipId);
+			if (existing?.freshFromSeed) {
+				existing.freshFromSeed = false;
+				return existing.ship;
+			}
+			const swr = readClientCache<ShipCachePayload>(`ship:${shipId}`, 2 * 60_000);
+			if (swr?.data?.ship && !existing) {
+				setCachedShip(shipId, {
+					ship: swr.data.ship,
+					pastProjects: swr.data.pastProjects ?? [],
+					rubric: swr.data.rubric,
+					preChecks: swr.data.preChecks ?? [],
+					flags: swr.data.flags ?? [],
+					freshFromSeed: false,
+					freshFlags: false
+				});
+				if (Array.isArray(swr.data.rubric) && swr.data.rubric.length > 0) {
+					rubricCache.set(swr.data.ship.kind, swr.data.rubric);
+				}
+				// Revalidate in the background so future opens & metadata stay fresh.
+				fetch(`/api/ships/${encodeURIComponent(shipId)}`)
+					.then((r) => (r.ok ? (r.json() as Promise<ShipCachePayload>) : null))
+					.then((fresh) => {
+						if (!fresh?.ship) return;
+						setCachedShip(shipId, {
+							ship: fresh.ship,
+							pastProjects: fresh.pastProjects ?? [],
+							rubric: fresh.rubric,
+							preChecks: fresh.preChecks ?? [],
+							flags: fresh.flags ?? [],
+							freshFromSeed: false,
+							freshFlags: true
+						});
+						writeClientCache(`ship:${shipId}`, fresh);
+					})
+					.catch(() => {});
+				return swr.data.ship;
+			}
 			const res = await fetch(`/api/ships/${encodeURIComponent(shipId)}`);
 			if (!res.ok) throw new Error(`Failed to load ship ${shipId}`);
-			const data = (await res.json()) as {
-				ship: ShipSnapshot;
-				pastProjects?: PastProject[];
-				preChecks?: PreCheckResult[];
-				flags?: ReviewFlag[];
-			};
+			const data = (await res.json()) as ShipCachePayload;
 			setCachedShip(shipId, {
 				ship: data.ship,
 				pastProjects: data.pastProjects ?? [],
+				rubric: data.rubric,
 				preChecks: data.preChecks ?? [],
-				flags: data.flags ?? []
+				flags: data.flags ?? [],
+				freshFromSeed: false,
+				freshFlags: true
 			});
+			if (Array.isArray(data.rubric) && data.rubric.length > 0) {
+				rubricCache.set(data.ship.kind, data.rubric);
+			}
+			writeClientCache(`ship:${shipId}`, data);
 			return data.ship;
 		},
 		async loadPastProjects(makerId: string): Promise<PastProject[]> {
@@ -82,10 +165,14 @@ export function createHttpAdapter(options: { emojisEndpoint?: string } = {}): Re
 			return (await res.json()) as PastProject[];
 		},
 		async loadRubric(ctx): Promise<RubricItem[]> {
+			const cached = rubricCache.get(ctx.kind);
+			if (cached) return cached;
 			const res = await fetch(`/api/checklist?kind=${encodeURIComponent(ctx.kind)}`);
 			if (!res.ok) return [];
 			const data = (await res.json()) as { items?: RubricItem[] };
-			return data.items ?? [];
+			const items = data.items ?? [];
+			if (items.length > 0) rubricCache.set(ctx.kind, items);
+			return items;
 		},
 		async loadPreChecks(shipId: string): Promise<PreCheckResult[]> {
 			const cached = shipCache.get(shipId);
@@ -96,6 +183,11 @@ export function createHttpAdapter(options: { emojisEndpoint?: string } = {}): Re
 			return data.preChecks ?? [];
 		},
 		async loadFlags(shipId: string): Promise<ReviewFlag[]> {
+			const cached = shipCache.get(shipId);
+			if (cached?.freshFlags) {
+				cached.freshFlags = false;
+				return cached.flags;
+			}
 			const res = await fetch(`/api/ships/${encodeURIComponent(shipId)}/flags`);
 			if (!res.ok) return [];
 			const data = (await res.json()) as { flags?: ReviewFlag[] };
@@ -124,6 +216,7 @@ export function createHttpAdapter(options: { emojisEndpoint?: string } = {}): Re
 			}
 			const data = (await res.json()) as { flag: ReviewFlag };
 			shipCache.delete(shipId);
+			clearClientCache(`ship:${shipId}`);
 			return data.flag;
 		},
 		async submitDecision(shipId: string, decision: ReviewDecision): Promise<void> {
@@ -137,6 +230,10 @@ export function createHttpAdapter(options: { emojisEndpoint?: string } = {}): Re
 				throw new Error(err.error ?? `Failed to submit decision (${res.status})`);
 			}
 			shipCache.delete(shipId);
+			clearClientCache(`ship:${shipId}`);
+			clearClientCache('queue');
+			clearClientCache('completed');
+			clearClientCache('overview');
 		},
 		async claimShip(
 			shipId: string

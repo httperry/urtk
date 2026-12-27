@@ -4,6 +4,7 @@ import {
 	isSelfReviewBlockedForShip,
 	SELF_REVIEW_BLOCKED_ERROR
 } from '$lib/server/self-review';
+import { emitLiveEvent } from '$lib/server/live-events';
 import { store } from '$lib/server/store';
 import { canManageProgramConfig } from '$lib/server/ysws-config-store';
 import type { RequestHandler } from './$types';
@@ -55,5 +56,7 @@ export const POST: RequestHandler = async ({ params, request, cookies }) => {
 			{ status: 501 }
 		);
 	}
+	emitLiveEvent('queue', params.id);
+	emitLiveEvent('completed', params.id);
 	return json({ ok: true, target });
 };

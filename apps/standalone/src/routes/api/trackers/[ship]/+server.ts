@@ -1,5 +1,5 @@
 import { json } from '@sveltejs/kit';
-import { resolveReviewer } from '$lib/server/auth';
+import { jsonWithEtag } from '$lib/server/http-cache';
 import { store } from '$lib/server/store';
 import { getHostConnector, isHostConnectorConfigured } from '$lib/server/connector';
 import { loadShipTrackerReports } from '$lib/trackers/registry';
@@ -20,13 +20,13 @@ function canViewSecondPass(roles: string[]): boolean {
 	);
 }
 
-export const GET: RequestHandler = async ({ params, url, cookies }) => {
+export const GET: RequestHandler = async ({ params, url, request, locals }) => {
 	const shipId = params.ship;
 	const usingLiveDb = isHostConnectorConfigured();
 	const usingMock =
 		process.env.NODE_ENV !== 'production' && !usingLiveDb && process.env.URTK_USE_MOCK === '1';
 
-	const reviewer = await resolveReviewer(cookies);
+	const reviewer = locals.reviewer;
 	const isSecondPassAllowed = canViewSecondPass(reviewer?.roles ?? []);
 
 	// Allow preview toggling strictly in offline mock mode
@@ -81,7 +81,7 @@ export const GET: RequestHandler = async ({ params, url, cookies }) => {
 		};
 	});
 
-	return json({
+	return jsonWithEtag(request, {
 		shipId,
 		pass,
 		canSwitchPreview: usingMock,
