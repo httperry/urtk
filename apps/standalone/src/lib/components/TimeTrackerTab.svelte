@@ -28,6 +28,7 @@
 		sourceKind: 'none' | 'tracker' | 'commit' | 'both';
 		x: number;
 		y: number;
+		below?: boolean;
 	} | null>(null);
 	let heatWrapEl = $state<HTMLDivElement | null>(null);
 
@@ -166,6 +167,15 @@
 		return cols;
 	});
 
+	function portalToBody(node: HTMLElement) {
+		document.body.appendChild(node);
+		return {
+			destroy() {
+				node.remove();
+			}
+		};
+	}
+
 	function onCellEnter(
 		e: PointerEvent,
 		date: string,
@@ -173,16 +183,17 @@
 		commits: number,
 		sourceKind: 'none' | 'tracker' | 'commit' | 'both'
 	) {
-		const wrap = heatWrapEl?.getBoundingClientRect();
 		const cell = (e.currentTarget as HTMLElement).getBoundingClientRect();
-		if (!wrap) return;
+		const placeBelow = cell.top < 64;
+		const clampedX = Math.max(96, Math.min(window.innerWidth - 96, cell.left + cell.width / 2));
 		hoverDay = {
 			date,
 			seconds,
 			commits,
 			sourceKind,
-			x: cell.left - wrap.left + cell.width / 2,
-			y: cell.top - wrap.top
+			x: clampedX,
+			y: placeBelow ? cell.bottom + 8 : cell.top - 8,
+			below: placeBelow
 		};
 	}
 
@@ -316,7 +327,12 @@
 						{/each}
 					</div>
 					{#if hoverDay}
-						<div class="tt-heat-tip num" style="left: {hoverDay.x}px; top: {hoverDay.y}px;">
+						<div
+							use:portalToBody
+							class="tt-heat-tip num"
+							class:is-below={hoverDay.below}
+							style="left: {hoverDay.x}px; top: {hoverDay.y}px;"
+						>
 							<strong>{formatShortDate(hoverDay.date)}</strong>
 							{#if hoverDay.seconds === 0 && hoverDay.commits === 0}
 								<span>No activity</span>
@@ -692,18 +708,26 @@
 		width: 100%;
 	}
 	.tt-heat-col {
+		position: relative;
+		z-index: 0;
 		display: flex;
 		flex-direction: column;
 		gap: 4px;
 	}
+	.tt-heat-col:hover {
+		z-index: 4;
+	}
 	.tt-heat-cell {
+		position: relative;
+		z-index: 0;
 		width: 100%;
 		aspect-ratio: 1;
 		border-radius: 3.5px;
-		transition: transform 110ms ease;
+		transition: transform 90ms ease;
 	}
 	.tt-heat-cell:hover {
-		transform: scale(1.18);
+		z-index: 6;
+		transform: scale(1.14);
 		outline: 1.5px solid var(--color-fg-muted);
 		outline-offset: 1px;
 	}
@@ -728,8 +752,8 @@
 	.src-both.lvl-3 { background: color-mix(in srgb, #8b5cf6 80%, var(--color-surface)); }
 	.src-both.lvl-4 { background: #8b5cf6; }
 	.tt-heat-tip {
-		position: absolute;
-		transform: translate(-50%, calc(-100% - 8px));
+		position: fixed;
+		transform: translate(-50%, -100%);
 		padding: 6px 9px;
 		border-radius: 8px;
 		background: var(--color-cta);
@@ -740,8 +764,11 @@
 		gap: 8px;
 		white-space: nowrap;
 		pointer-events: none;
-		z-index: 10;
+		z-index: 220;
 		box-shadow: var(--shadow-pop);
+	}
+	.tt-heat-tip.is-below {
+		transform: translate(-50%, 0);
 	}
 	.tt-tip-chip {
 		display: inline-flex;

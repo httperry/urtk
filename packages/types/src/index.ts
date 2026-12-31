@@ -244,6 +244,12 @@ export interface JournalEntryItem {
 
 export type SlackEmojiMap = Readonly<Record<string, string>>;
 
+export interface SlackEmojiSearchItem {
+	name: string;
+	imageUrl: string;
+	aliasOf?: string | null;
+}
+
 export interface HardwarePreviewAsset {
 	id: string;
 	category: 'render' | 'pcb' | 'schematic' | 'gerber';
@@ -386,4 +392,8 @@ export interface ReviewAdapter {
 	releaseClaim?(shipId: string): Promise<void>;
 	/** Optional: resolve Slack custom emoji names (`{ rocket: 'https://...' }`) for Markdown rendering. */
 	loadSlackEmojis?(names: string[]): Promise<SlackEmojiMap>;
+	/** Optional: search custom Slack emojis for `:` autocomplete flyouts. */
+	searchSlackEmojis?(query: string, limit?: number): Promise<SlackEmojiSearchItem[]>;
+	/** Optional: upload a review image (e.g. R2 proxy) and return its public URL. */
+	uploadImage?(file: File, prefix?: string): Promise<string>;
 }

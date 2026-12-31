@@ -16,3 +16,4 @@ apps/standalone/src/lib/server/past-projects/ships.local.ts
 .urtk-ysws-config.json
 .urtk-rubric.json
 .urtk-onboarding-state.json
+.urtk-bulletin.json

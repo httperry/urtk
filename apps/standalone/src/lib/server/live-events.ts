@@ -1,4 +1,4 @@
-export type LiveEventTopic = 'queue' | 'completed' | 'ship' | 'config' | 'checklist' | 'priority';
+export type LiveEventTopic = 'queue' | 'completed' | 'ship' | 'config' | 'checklist' | 'priority' | 'bulletin';
 
 export interface LiveEventPayload {
 	topic: LiveEventTopic;

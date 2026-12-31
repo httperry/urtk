@@ -1,6 +1,7 @@
 import { json } from '@sveltejs/kit';
 import { isMockDevMode, resolveReviewer } from '$lib/server/auth';
 import { applyEnvUpdates, getEnvFilePath, listEnvStatuses } from '$lib/server/env-config';
+import { emitLiveEvent } from '$lib/server/live-events';
 import { loadExternalModules } from '$lib/server/modules';
 import { canManageProgramConfig } from '$lib/server/ysws-config-store';
 import type { RequestHandler } from './$types';
@@ -47,6 +48,7 @@ export const POST: RequestHandler = async ({ request, cookies }) => {
 	try {
 		await loadExternalModules();
 		const result = applyEnvUpdates(updates);
+		emitLiveEvent('config');
 		return json({
 			ok: true,
 			...result,

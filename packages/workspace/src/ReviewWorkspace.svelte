@@ -57,6 +57,7 @@
 	import HackClubIcon from './HackClubIcon.svelte';
 	import HandsOnModal from './HandsOnModal.svelte';
 	import PastReviewsPanel from './PastReviewsPanel.svelte';
+	import EmojiTextInput from './EmojiTextInput.svelte';
 	import PillSwitcher from './PillSwitcher.svelte';
 	import PinBoard, { type PinTag, type ReviewPin } from './PinBoard.svelte';
 	import {
@@ -192,6 +193,14 @@
 
 	let resolveSlackEmojis = $derived(
 		adapter.loadSlackEmojis ? (names: string[]) => adapter.loadSlackEmojis!(names) : undefined
+	);
+	let searchSlackEmojis = $derived(
+		adapter.searchSlackEmojis
+			? (query: string, limit?: number) => adapter.searchSlackEmojis!(query, limit)
+			: undefined
+	);
+	let uploadReviewImage = $derived(
+		adapter.uploadImage ? (file: File) => adapter.uploadImage!(file, 'reviews') : undefined
 	);
 
 	function safeHref(raw: string | null | undefined): string | null {
@@ -4685,19 +4694,49 @@
 													<ChatText size={13} weight="regular" />
 													<span>Note to maker</span>
 												</label>
-												<textarea id="urtk-maker-note" class="ta-grow ta-primary" use:manualResizeLock bind:value={makerFeedback} disabled={isLockedView} placeholder={isLockedView ? 'No note recorded.' : 'Friendly feedback sent to the maker…'}></textarea>
+												<EmojiTextInput
+													id="urtk-maker-note"
+													className="ta-grow ta-primary"
+													bind:value={makerFeedback}
+													disabled={isLockedView}
+													emojis={slackEmojis}
+													resolveEmojis={resolveSlackEmojis}
+													searchEmojis={searchSlackEmojis}
+													uploadImage={uploadReviewImage}
+													placeholder={isLockedView ? 'No note recorded.' : 'Friendly feedback sent to the maker…'}
+												/>
 
 												<label class="field-lbl icon-inline" for="urtk-justification">
 													<FileText size={13} weight="regular" />
 													<span>Justification</span>
 												</label>
-												<textarea id="urtk-justification" class="ta-grow" use:manualResizeLock bind:value={internalJustification} disabled={isLockedView} placeholder={isLockedView ? 'No justification recorded.' : 'Why are you approving, returning, or rejecting?'}></textarea>
+												<EmojiTextInput
+													id="urtk-justification"
+													className="ta-grow"
+													bind:value={internalJustification}
+													disabled={isLockedView}
+													emojis={slackEmojis}
+													resolveEmojis={resolveSlackEmojis}
+													searchEmojis={searchSlackEmojis}
+													uploadImage={uploadReviewImage}
+													placeholder={isLockedView ? 'No justification recorded.' : 'Why are you approving, returning, or rejecting?'}
+												/>
 
 												<label class="field-lbl icon-inline" for="urtk-tech-features">
 													<Cpu size={13} weight="regular" />
 													<span>Technical features</span>
 												</label>
-												<textarea id="urtk-tech-features" class="ta-grow" use:manualResizeLock bind:value={technicalFeatures} disabled={isLockedView} placeholder={isLockedView ? 'None recorded.' : 'Key technical details or notable work…'}></textarea>
+												<EmojiTextInput
+													id="urtk-tech-features"
+													className="ta-grow"
+													bind:value={technicalFeatures}
+													disabled={isLockedView}
+													emojis={slackEmojis}
+													resolveEmojis={resolveSlackEmojis}
+													searchEmojis={searchSlackEmojis}
+													uploadImage={uploadReviewImage}
+													placeholder={isLockedView ? 'None recorded.' : 'Key technical details or notable work…'}
+												/>
 
 												{#if hoursDeflated > 0}
 													<div class="cut-box t-pop">
@@ -4705,13 +4744,16 @@
 															<Warning size={13} weight="duotone" />
 															<span>Deflation justification (−{formatHours(hoursDeflated)})</span>
 														</span>
-														<textarea
-															class="ta-grow cut-ta"
-															use:manualResizeLock
+														<EmojiTextInput
+															className="ta-grow cut-ta"
 															bind:value={deflationNote}
 															disabled={isLockedView}
+															emojis={slackEmojis}
+															resolveEmojis={resolveSlackEmojis}
+															searchEmojis={searchSlackEmojis}
+															uploadImage={uploadReviewImage}
 															placeholder={isLockedView ? 'No deflation note recorded.' : 'Why are these hours deflated?'}
-														></textarea>
+														/>
 													</div>
 												{/if}
 
@@ -6184,16 +6226,12 @@
 	.decision-fields > * {
 		flex-shrink: 0;
 	}
-	.decision-fields .ta-grow {
+	.decision-fields > :global(.ta-grow) {
 		flex: 1 1 72px;
 		min-height: 72px;
-		padding: 7px 9px;
-		resize: vertical;
+		overflow: hidden;
 	}
-	.decision-fields .ta-grow:global(.is-manual) {
-		flex: 0 0 auto;
-	}
-	.decision-fields .ta-primary {
+	.decision-fields > :global(.ta-primary) {
 		flex: 1 1 72px;
 		min-height: 72px;
 	}
@@ -7243,17 +7281,6 @@
 		border-color: rgba(239, 68, 68, 0.28);
 		color: var(--color-danger-text, #dc2626);
 	}
-	textarea:disabled,
-	textarea.ta-grow:disabled {
-		opacity: 0.88;
-		cursor: default;
-		background: var(--color-surface-2);
-		color: var(--color-fg);
-		resize: none !important;
-	}
-	textarea:disabled::-webkit-resizer {
-		display: none;
-	}
 	.chk:disabled {
 		cursor: default;
 		opacity: 0.85;
@@ -8057,7 +8084,6 @@
 		margin-top: 0;
 	}
 	.decision-inner input:not([type='checkbox']),
-	.decision-inner textarea,
 	.flag-form select,
 	.flag-form input {
 		width: 100%;
@@ -8068,10 +8094,6 @@
 		font-size: 12.5px;
 		outline: none;
 	}
-	.decision-inner textarea {
-		resize: vertical;
-	}
-	.decision-inner textarea:focus,
 	.decision-inner input:focus {
 		border-color: var(--color-fg);
 	}
@@ -8123,17 +8145,10 @@
 		border-radius: var(--r-control);
 		background: var(--color-warn-soft);
 	}
-	.cut-box .cut-ta {
+	.cut-box > :global(.cut-ta) {
 		flex: 1 1 68px;
 		min-height: 68px;
-		padding: 7px 9px;
-		resize: vertical;
-	}
-	.cut-box .cut-ta:global(.is-manual) {
-		flex: 0 0 auto;
-	}
-	.cut-box:has(.cut-ta:global(.is-manual)) {
-		flex: 0 0 auto;
+		overflow: hidden;
 	}
 	.hold-row {
 		display: flex;

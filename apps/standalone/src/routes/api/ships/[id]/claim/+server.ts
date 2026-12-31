@@ -36,6 +36,7 @@ export const POST: RequestHandler = async ({ params, cookies }) => {
 		return json(result, { status: 409 });
 	}
 	emitLiveEvent('queue', params.id);
+	emitLiveEvent('ship', params.id);
 	return json(result);
 };
 
@@ -53,5 +54,6 @@ export const DELETE: RequestHandler = async ({ params, cookies }) => {
 	const connector = await getHostConnector();
 	await connector.releaseClaim(params.id, reviewer.numericUserId);
 	emitLiveEvent('queue', params.id);
+	emitLiveEvent('ship', params.id);
 	return json({ ok: true });
 };

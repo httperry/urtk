@@ -1,5 +1,6 @@
 import { error } from '@sveltejs/kit';
 import { buildMockCompletedReviews } from '$lib/server/completed';
+import { isCustomEmojisEnabled } from '$lib/server/emojis';
 import { isPreventSelfReviewEnabled, isSamePerson } from '$lib/server/self-review';
 import { store } from '$lib/server/store';
 import {
@@ -69,6 +70,7 @@ export const load: PageServerLoad = async ({ params, locals }) => {
 			!selfReviewBlocked &&
 			!isSuperseded &&
 			(found.ship.stage === 'decided' || found.ship.stage === 'second_pass'),
-		canEdit: isElevated && !selfReviewBlocked && !isSuperseded
+		canEdit: isElevated && !selfReviewBlocked && !isSuperseded,
+		emojisEnabled: isCustomEmojisEnabled()
 	};
 };

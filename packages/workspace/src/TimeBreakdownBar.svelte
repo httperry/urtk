@@ -53,7 +53,7 @@
 	<!-- ARI-style segmented time-source bar with subtle cut overlay -->
 	<div class="bar-track" role="img" aria-label="Time breakdown across sources">
 		{#if segments.length > 0}
-			{#each segments as seg (seg.label)}
+			{#each segments as seg, i (`${seg.kind ?? 'other'}:${seg.label}:${i}`)}
 				{@const pct = total > 0 ? (seg.hours / total) * 100 : 0}
 				<div
 					class="bar-seg"
@@ -74,7 +74,7 @@
 	{#if segments.length > 0}
 		<div class="legend-collapse">
 			<ul class="legend">
-				{#each segments as seg (seg.label)}
+				{#each segments as seg, i (`${seg.kind ?? 'other'}:${seg.label}:${i}`)}
 					<li title={seg.note ?? undefined}>
 						<span class="swatch" style="background: {segColors[seg.kind ?? 'other'] ?? '#94a3b8'}"></span>
 						<span class="leg-name">{seg.label}</span>

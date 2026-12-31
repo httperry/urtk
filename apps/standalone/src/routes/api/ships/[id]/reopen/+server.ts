@@ -58,5 +58,6 @@ export const POST: RequestHandler = async ({ params, request, cookies }) => {
 	}
 	emitLiveEvent('queue', params.id);
 	emitLiveEvent('completed', params.id);
+	emitLiveEvent('ship', params.id);
 	return json({ ok: true, target });
 };

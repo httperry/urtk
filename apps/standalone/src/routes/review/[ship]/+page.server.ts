@@ -1,4 +1,5 @@
 import { error, redirect } from '@sveltejs/kit';
+import { isCustomEmojisEnabled } from '$lib/server/emojis';
 import { isPreventSelfReviewEnabled, isSamePerson } from '$lib/server/self-review';
 import { store } from '$lib/server/store';
 import {
@@ -43,6 +44,7 @@ export const load: PageServerLoad = async ({ params, locals }) => {
 		isElevated,
 		secondPassMode: found.ship.stage === 'second_pass' && isElevated,
 		isOwnProject,
-		preventSelfReview
+		preventSelfReview,
+		emojisEnabled: isCustomEmojisEnabled()
 	};
 };

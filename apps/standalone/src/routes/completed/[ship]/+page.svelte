@@ -23,7 +23,8 @@
 
 	let { data } = $props();
 	const adapter = createHttpAdapter({
-		initialShipPayload: untrack(() => data.initialShipPayload)
+		initialShipPayload: untrack(() => data.initialShipPayload),
+		emojisEndpoint: untrack(() => (data.emojisEnabled ? '/api/emojis' : undefined))
 	});
 	$effect(() => {
 		if (data.initialShipPayload) {

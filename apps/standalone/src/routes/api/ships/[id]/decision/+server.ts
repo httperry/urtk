@@ -122,6 +122,7 @@ export const POST: RequestHandler = async ({ params, request, cookies }) => {
 		if (!ok) return json({ error: 'Ship not found' }, { status: 404 });
 		emitLiveEvent('queue', params.id);
 		emitLiveEvent('completed', params.id);
+		emitLiveEvent('ship', params.id);
 		return json({ ok: true });
 	} catch (err) {
 		if (err instanceof ShipAlreadyDecidedError) {

@@ -174,6 +174,11 @@ const rendererOverrides: RendererObject = {
 	},
 
 	html({ text }: Tokens.HTML | Tokens.Tag): string {
+		// Allow bare inline <u> / </u> tags (no attributes) so underlined text renders safely.
+		const trimmed = text.trim();
+		if (trimmed === '<u>' || trimmed === '</u>' || trimmed === '<U>' || trimmed === '</U>') {
+			return trimmed.toLowerCase();
+		}
 		// On SSR (no DOMPurify), always escape raw HTML so server output never leaks
 		// unsanitized markup or double-escapes markdown-generated tags.
 		return activeCtx.allowHtml && canSanitizeHtml() ? text : escapeHtml(text);

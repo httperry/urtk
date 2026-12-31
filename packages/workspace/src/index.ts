@@ -7,3 +7,10 @@ export { default as HackClubIcon } from './HackClubIcon.svelte';
 export { default as PillSwitcher } from './PillSwitcher.svelte';
 export { default as RollNumber } from './RollNumber.svelte';
 export { clearReviewDraft } from './review-draft-cache.js';
+export { formatTextForAirtable } from './airtable-text.js';
+export {
+	loadRecentEmojis,
+	recordRecentEmoji,
+	rankEmojiMatches,
+	type RecentEmojiEntry
+} from './emoji-ranking.js';

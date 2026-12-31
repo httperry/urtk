@@ -317,6 +317,41 @@ export interface YswsOnboardingConfig {
 	reviewerSteps?: YswsReviewerTourStep[];
 }
 
+export type BulletinIconId =
+	| 'megaphone'
+	| 'shield'
+	| 'checklist'
+	| 'bell'
+	| 'tag'
+	| 'cpu'
+	| 'code'
+	| 'wrench'
+	| 'sparkles'
+	| 'book'
+	| 'alert'
+	| 'flag';
+
+export type BulletinToneId = 'slate' | 'blue' | 'green' | 'amber' | 'rose' | 'violet';
+
+export interface YswsBulletinOptionConfig {
+	id: string;
+	label: string;
+	color?: BulletinToneId;
+	icon?: BulletinIconId;
+	visible?: boolean;
+}
+
+export interface YswsBulletinConfig {
+	/** Category ID pre-selected when opening the New Bulletin composer. */
+	defaultCategoryId: string;
+	/** Show optional secondary track/scope tags (e.g. Hardware / Software) on bulletins. */
+	enableTracks: boolean;
+	/** Configurable bulletin category tags (with color tone & icon). */
+	categories: YswsBulletinOptionConfig[];
+	/** Configurable track/scope tags (e.g. Hardware, Software, Firmware, etc.). */
+	tracks: YswsBulletinOptionConfig[];
+}
+
 export interface YswsConfig {
 	/** Optional YSWS display identifier. */
 	id: string;
@@ -352,6 +387,8 @@ export interface YswsConfig {
 	customModules?: YswsCustomModule[];
 	/** Organizer setup wizard state & custom reviewer walkthrough steps. */
 	onboarding?: YswsOnboardingConfig;
+	/** Configurable Bulletin categories, colors, icons, and optional track tags. */
+	bulletin?: YswsBulletinConfig;
 }
 
 /** Collection-level patch helper supporting hide, reorder, relabel, and custom additions. */
@@ -400,6 +437,7 @@ export interface YswsConfigOverride {
 	disabledModules?: string[];
 	customModules?: YswsCustomModule[];
 	onboarding?: YswsOnboardingConfig;
+	bulletin?: Partial<YswsBulletinConfig>;
 }
 
 export const DEFAULT_YSWS_CONFIG: YswsConfig = {
@@ -578,6 +616,15 @@ export const DEFAULT_YSWS_CONFIG: YswsConfig = {
 				order: 30
 			},
 			{
+				id: 'page-bulletin',
+				label: 'Bulletin',
+				description: 'Reviewer instructions, rule updates, and organizer announcements',
+				href: '/bulletin',
+				keywords: ['bulletin', 'news', 'announcements', 'updates', 'rules', 'notice', 'board', 'instructions'],
+				visible: true,
+				order: 40
+			},
+			{
 				id: 'page-settings',
 				label: 'Settings',
 				description: 'Personal theme, workspace defaults, and keyboard shortcuts',
@@ -634,7 +681,21 @@ export const DEFAULT_YSWS_CONFIG: YswsConfig = {
 		}
 	],
 	disabledModules: [],
-	customModules: []
+	customModules: [],
+	bulletin: {
+		defaultCategoryId: 'general',
+		enableTracks: true,
+		categories: [
+			{ id: 'general', label: 'General', color: 'slate', icon: 'megaphone', visible: true },
+			{ id: 'rule_update', label: 'Rule update', color: 'blue', icon: 'shield', visible: true },
+			{ id: 'checklist', label: 'Checklist', color: 'green', icon: 'checklist', visible: true },
+			{ id: 'heads_up', label: 'Heads up', color: 'amber', icon: 'bell', visible: true }
+		],
+		tracks: [
+			{ id: 'hardware', label: 'Hardware', icon: 'cpu', visible: true },
+			{ id: 'software', label: 'Software', icon: 'code', visible: true }
+		]
+	}
 };
 
 function mergeCollection<T extends { id: string; visible?: boolean; order?: number; label?: string }>(
@@ -791,7 +852,21 @@ export function resolveYswsConfig(override?: YswsConfigOverride): YswsConfig {
 							: {})
 					}
 				}
-			: {})
+			: {}),
+		bulletin: {
+			defaultCategoryId:
+				override.bulletin?.defaultCategoryId?.trim() ||
+				DEFAULT_YSWS_CONFIG.bulletin!.defaultCategoryId,
+			enableTracks:
+				override.bulletin?.enableTracks ?? DEFAULT_YSWS_CONFIG.bulletin!.enableTracks,
+			categories:
+				Array.isArray(override.bulletin?.categories) && override.bulletin!.categories.length > 0
+					? override.bulletin!.categories.map((c) => ({ ...c }))
+					: DEFAULT_YSWS_CONFIG.bulletin!.categories.map((c) => ({ ...c })),
+			tracks: Array.isArray(override.bulletin?.tracks)
+				? override.bulletin!.tracks.map((t) => ({ ...t }))
+				: DEFAULT_YSWS_CONFIG.bulletin!.tracks.map((t) => ({ ...t }))
+		}
 	};
 }
 

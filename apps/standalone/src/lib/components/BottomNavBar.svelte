@@ -3,10 +3,13 @@
 	import { goto, preloadData } from '$app/navigation';
 	import { page } from '$app/state';
 
+	let { bulletinUnread = 0 }: { bulletinUnread?: number } = $props();
+
 	const ITEMS = [
 		{ id: 'home', label: 'Home', href: '/' },
 		{ id: 'queue', label: 'Queue', href: '/queue' },
-		{ id: 'completed', label: 'Completed', href: '/completed' }
+		{ id: 'completed', label: 'Completed', href: '/completed' },
+		{ id: 'bulletin', label: 'Bulletin', href: '/bulletin' }
 	] as const;
 
 	type NavHref = (typeof ITEMS)[number]['href'];
@@ -19,7 +22,9 @@
 				? '/queue'
 				: pathname === '/completed' || pathname === '/completed/'
 					? '/completed'
-					: null
+					: pathname.startsWith('/bulletin')
+						? '/bulletin'
+						: null
 	);
 
 	let navEl = $state<HTMLElement | null>(null);
@@ -210,6 +215,7 @@
 
 	$effect(() => {
 		const target = activeHref;
+		void bulletinUnread;
 		if (!target) return;
 		tick().then(() => measure(!indReady));
 	});
@@ -283,11 +289,18 @@
 							<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width={active ? '2.2' : '1.9'} stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V20a1 1 0 0 0 1 1h4.5v-6h3v6H18a1 1 0 0 0 1-1V9.5"/></svg>
 						{:else if item.id === 'queue'}
 							<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width={active ? '2.2' : '1.9'} stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M3 13h5l2 3h4l2-3h5"/></svg>
-						{:else}
+						{:else if item.id === 'completed'}
 							<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width={active ? '2.2' : '1.9'} stroke-linecap="round" stroke-linejoin="round"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>
+						{:else}
+							<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width={active ? '2.2' : '1.9'} stroke-linecap="round" stroke-linejoin="round"><path d="m3 11 18-5v12L3 14v-3z"/><path d="M11.6 16.8a3 3 0 1 1-5.8-1.6"/></svg>
 						{/if}
 					</span>
 					<span class="bn-lbl">{item.label}</span>
+					{#if item.id === 'bulletin' && bulletinUnread > 0}
+						<span class="bn-badge" class:is-on-active={active} aria-label="{bulletinUnread} unread">
+							{bulletinUnread > 9 ? '9+' : bulletinUnread}
+						</span>
+					{/if}
 				</a>
 			{/each}
 		</nav>
@@ -404,6 +417,25 @@
 	}
 	.bn-item.is-active .bn-ico {
 		transform: scale(1.06);
+	}
+	.bn-badge {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		min-width: 17px;
+		height: 17px;
+		padding: 0 5px;
+		margin-left: -2px;
+		border-radius: 999px;
+		background: var(--color-fg, #111113);
+		color: var(--color-bg, #ffffff);
+		font-size: 10px;
+		font-weight: 700;
+		line-height: 1;
+	}
+	.bn-badge.is-on-active {
+		background: var(--color-on-cta, #ffffff);
+		color: var(--color-cta, #111113);
 	}
 	@media (max-width: 520px) {
 		.bn-dock {

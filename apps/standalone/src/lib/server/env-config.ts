@@ -70,6 +70,62 @@ export const ALLOWED_ENV_VARS: EnvVarDefinition[] = [
 		description: 'Bearer token shared with stateless KiCad / EasyEDA DRC workers',
 		placeholder: 'worker-secret-token',
 		secret: true
+	},
+	{
+		key: 'R2_ACCOUNT_ID',
+		group: 'Services & engine',
+		label: 'Cloudflare R2 Account ID',
+		description: 'Account ID used to build the default R2 S3-compatible endpoint',
+		placeholder: '0123456789abcdef0123456789abcdef',
+		secret: false
+	},
+	{
+		key: 'R2_ENDPOINT',
+		group: 'Services & engine',
+		label: 'R2 / S3 Endpoint URL',
+		description: 'Optional custom S3-compatible endpoint (defaults to R2 Account ID endpoint)',
+		placeholder: 'https://<account-id>.r2.cloudflarestorage.com',
+		secret: false
+	},
+	{
+		key: 'R2_BUCKET',
+		group: 'Services & engine',
+		label: 'R2 Bucket Name',
+		description: 'Target bucket for server-proxied Bulletin image uploads',
+		placeholder: 'urtk-uploads',
+		secret: false
+	},
+	{
+		key: 'R2_ACCESS_KEY_ID',
+		group: 'Services & engine',
+		label: 'R2 Access Key ID',
+		description: 'S3-compatible access key ID for R2 image uploads (server-side only)',
+		placeholder: 'r2-access-key-id',
+		secret: true
+	},
+	{
+		key: 'R2_SECRET_ACCESS_KEY',
+		group: 'Services & engine',
+		label: 'R2 Secret Access Key',
+		description: 'S3-compatible secret access key for R2 image uploads (server-side only)',
+		placeholder: 'r2-secret-access-key',
+		secret: true
+	},
+	{
+		key: 'R2_PUBLIC_BASE_URL',
+		group: 'Services & engine',
+		label: 'R2 Public Base URL',
+		description: 'Public CDN/bucket base URL returned by POST /api/uploads/image',
+		placeholder: 'https://assets.example.org',
+		secret: false
+	},
+	{
+		key: 'URTK_EMOJIS_API_URL',
+		group: 'Services & engine',
+		label: 'Custom Emojis API URL',
+		description: 'Optional JSON endpoint returning { shortcode: imageUrl } for custom emojis & : flyout',
+		placeholder: 'https://example.org/api/emojis',
+		secret: false
 	}
 ];
 

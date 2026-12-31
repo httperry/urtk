@@ -8,6 +8,7 @@ const VALID_CONFIG_SECTIONS: Record<string, string> = {
 	'review-tabs': 'Review tabs',
 	'overview-queue': 'Overview & queue',
 	trackers: 'Time trackers',
+	bulletin: 'Bulletin',
 	search: 'Search & pages',
 	checklist: "Reviewer's checklist",
 	json: 'JSON & reset'

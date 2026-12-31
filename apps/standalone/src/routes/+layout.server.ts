@@ -1,6 +1,7 @@
 import { error } from '@sveltejs/kit';
 import type { LayoutServerLoad } from './$types';
 import { hasAnyReviewerRole } from '$lib/server/auth';
+import { countUnreadBulletins, getBulletinReviewerActor } from '$lib/server/bulletin-store';
 import {
 	getReviewerCompletedTours,
 	getReviewerOnboardingKey
@@ -27,9 +28,15 @@ export const load: LayoutServerLoad = async ({ locals }) => {
 	const cfg = getResolvedYswsConfig();
 	const isElevatedReviewer = locals.isMockDev || canManageProgramConfig(reviewer?.roles ?? []);
 	const reviewerKey = getReviewerOnboardingKey(reviewer, locals.isMockDev);
+	const bulletinActor = getBulletinReviewerActor(reviewer, locals.isMockDev);
+	const bulletinUnreadCount = countUnreadBulletins({
+		reviewerKey: bulletinActor?.key ?? null,
+		isElevated: isElevatedReviewer
+	});
 	return {
 		isReviewer: true,
 		isElevatedReviewer,
+		bulletinUnreadCount,
 		yswsBranding: getBrandingForSsr(),
 		yswsSearch: cfg.search,
 		yswsOnboarding: getOnboardingForSsr(),

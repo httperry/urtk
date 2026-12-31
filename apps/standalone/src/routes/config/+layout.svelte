@@ -6,6 +6,7 @@
 	import DragSegment from '$lib/components/DragSegment.svelte';
 	import DragToggle from '$lib/components/DragToggle.svelte';
 	import BrandMark from '$lib/components/BrandMark.svelte';
+	import BulletinIcon from '$lib/components/BulletinIcon.svelte';
 	import GlobalSearch from '$lib/components/GlobalSearch.svelte';
 	import PageSearchKbd from '$lib/components/PageSearchKbd.svelte';
 	import { highlightParts } from '$lib/highlight';
@@ -18,7 +19,10 @@
 	} from '$lib/preferences';
 	import {
 		DEFAULT_YSWS_CONFIG,
+		type BulletinIconId,
+		type BulletinToneId,
 		type YswsBrandingMode,
+		type YswsBulletinConfig,
 		type YswsConfig,
 		type YswsConfigOverride,
 		type YswsReviewBottomTabConfig,
@@ -33,6 +37,7 @@
 		| 'review-tabs'
 		| 'overview-queue'
 		| 'trackers'
+		| 'bulletin'
 		| 'search'
 		| 'checklist'
 		| 'json';
@@ -115,7 +120,8 @@
 			timeTrackers: { replace: cfg.timeTrackers },
 			disabledModules: cfg.disabledModules ?? [],
 			customModules: cfg.customModules ?? [],
-			...(cfg.onboarding ? { onboarding: cfg.onboarding } : {})
+			...(cfg.onboarding ? { onboarding: cfg.onboarding } : {}),
+			...(cfg.bulletin ? { bulletin: cfg.bulletin } : {})
 		};
 	}
 
@@ -388,10 +394,81 @@
 		{ id: 'review-tabs', label: 'Review tabs', keywords: ['bottom', 'sidebar', 'tab', 'custom', 'hide', 'order'] },
 		{ id: 'overview-queue', label: 'Overview & queue', keywords: ['kpi', 'card', 'filter', 'section', 'priority'] },
 		{ id: 'trackers', label: 'Time trackers', keywords: ['journal', 'lapses', 'external', 'color'] },
+		{ id: 'bulletin', label: 'Bulletin', keywords: ['announcements', 'tags', 'categories', 'tracks', 'hardware', 'software', 'icons', 'colors'] },
 		{ id: 'search', label: 'Search & pages', keywords: ['global', 'placeholder', 'endpoint', 'group', 'page', 'link'] },
 		{ id: 'checklist', label: "Reviewer's checklist", keywords: ['checklist', 'rubric', 'criterion', 'hardware', 'software', 'required'] },
 		{ id: 'json', label: 'JSON & reset', keywords: ['export', 'import', 'download', 'reset', 'override'] }
 	];
+
+	const BULLETIN_ICON_OPTIONS: Array<{ id: BulletinIconId; label: string }> = [
+		{ id: 'megaphone', label: 'Megaphone' },
+		{ id: 'shield', label: 'Shield' },
+		{ id: 'checklist', label: 'Checklist' },
+		{ id: 'bell', label: 'Bell' },
+		{ id: 'cpu', label: 'Hardware chip' },
+		{ id: 'code', label: 'Code' },
+		{ id: 'wrench', label: 'Wrench' },
+		{ id: 'sparkles', label: 'Sparkles' },
+		{ id: 'book', label: 'Book' },
+		{ id: 'alert', label: 'Alert' },
+		{ id: 'flag', label: 'Flag' },
+		{ id: 'tag', label: 'Tag' }
+	];
+	const BULLETIN_TONE_OPTIONS: Array<{ id: BulletinToneId; label: string }> = [
+		{ id: 'slate', label: 'Slate' },
+		{ id: 'blue', label: 'Blue' },
+		{ id: 'green', label: 'Green' },
+		{ id: 'amber', label: 'Amber' },
+		{ id: 'rose', label: 'Rose' },
+		{ id: 'violet', label: 'Violet' }
+	];
+
+	function ensureDraftBulletin(): YswsBulletinConfig {
+		if (!draft.bulletin) {
+			draft.bulletin = cloneConfig(DEFAULT_YSWS_CONFIG.bulletin!);
+		}
+		return draft.bulletin;
+	}
+
+	function slugifyOptionId(raw: string, fallback: string): string {
+		const slug = raw
+			.toLowerCase()
+			.replace(/[^a-z0-9]+/g, '_')
+			.replace(/^_+|_+$/g, '')
+			.slice(0, 32);
+		return slug || fallback;
+	}
+
+	function addBulletinCategory() {
+		const b = ensureDraftBulletin();
+		const n = b.categories.length + 1;
+		const id = slugifyOptionId(`category_${n}_${Date.now().toString(36).slice(-3)}`, `cat_${n}`);
+		b.categories = [
+			...b.categories,
+			{ id, label: `Category ${n}`, color: 'slate', icon: 'tag', visible: true }
+		];
+	}
+
+	function removeBulletinCategory(id: string) {
+		const b = ensureDraftBulletin();
+		if (b.categories.length <= 1) return;
+		b.categories = b.categories.filter((c) => c.id !== id);
+		if (b.defaultCategoryId === id) {
+			b.defaultCategoryId = b.categories[0].id;
+		}
+	}
+
+	function addBulletinTrack() {
+		const b = ensureDraftBulletin();
+		const n = b.tracks.length + 1;
+		const id = slugifyOptionId(`track_${n}_${Date.now().toString(36).slice(-3)}`, `track_${n}`);
+		b.tracks = [...b.tracks, { id, label: `Track ${n}`, icon: 'tag', visible: true }];
+	}
+
+	function removeBulletinTrack(id: string) {
+		const b = ensureDraftBulletin();
+		b.tracks = b.tracks.filter((t) => t.id !== id);
+	}
 
 	let isElevated = $derived(
 		data.usingMock ? previewRoleKey === 'elevated' : data.user.isElevated
@@ -1135,6 +1212,8 @@
 									<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
 								{:else if sec.id === 'trackers'}
 									<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+								{:else if sec.id === 'bulletin'}
+									<BulletinIcon id="megaphone" size={14} />
 								{:else if sec.id === 'search'}
 									<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
 								{:else if sec.id === 'checklist'}
@@ -2125,6 +2204,193 @@
 									</div>
 								</div>
 							{/each}
+						</div>
+					</section>
+
+				{:else if activeSection === 'bulletin'}
+					{@const bul = draft.bulletin ?? DEFAULT_YSWS_CONFIG.bulletin!}
+					<section class="cf-tray">
+						<div class="cf-tray-head">
+							<span class="cf-head-ico">
+								<BulletinIcon id="megaphone" size={14} />
+								<h2>Bulletin defaults</h2>
+							</span>
+						</div>
+						<div class="cf-tray-body">
+							<div class="cf-row">
+								<div class="cf-row-copy">
+									<strong>Default category</strong>
+									<span>Category pre-selected when opening the New bulletin composer</span>
+								</div>
+								<select
+									class="cf-input cf-bul-select"
+									value={bul.defaultCategoryId}
+									aria-label="Default bulletin category"
+									onchange={(e) => {
+										const b = ensureDraftBulletin();
+										b.defaultCategoryId = (e.currentTarget as HTMLSelectElement).value;
+									}}
+								>
+									{#each bul.categories as cat (cat.id)}
+										<option value={cat.id}>{cat.label}</option>
+									{/each}
+								</select>
+							</div>
+							<div class="cf-row">
+								<div class="cf-row-copy">
+									<strong>Enable track tags</strong>
+									<span>Optional secondary tags (like Hardware / Software) to scope a bulletin to specific project tracks</span>
+								</div>
+								<DragToggle
+									checked={bul.enableTracks}
+									ariaLabel="Enable bulletin track tags"
+									onchange={(next) => {
+										const b = ensureDraftBulletin();
+										b.enableTracks = next;
+									}}
+								/>
+							</div>
+						</div>
+					</section>
+
+					<section class="cf-tray">
+						<div class="cf-tray-head">
+							<span class="cf-head-ico">
+								<BulletinIcon id="tag" size={14} />
+								<h2>Categories</h2>
+							</span>
+							<button type="button" class="cf-btn" onclick={addBulletinCategory}>+ Add category</button>
+						</div>
+						<div class="cf-tray-body">
+							{#each bul.categories as cat (cat.id)}
+								<div class="cf-bul-row">
+									<span class="cf-bul-preview tone-{cat.color ?? 'slate'}">
+										<BulletinIcon id={cat.icon ?? 'megaphone'} size={11} />
+										{cat.label || 'Untitled'}
+									</span>
+									<input
+										class="cf-input cf-bul-name"
+										type="text"
+										value={cat.label}
+										placeholder="Label"
+										aria-label="Category label"
+										oninput={(e) => {
+											cat.label = (e.currentTarget as HTMLInputElement).value;
+											ensureDraftBulletin();
+										}}
+									/>
+									<select
+										class="cf-input cf-bul-mini"
+										value={cat.color ?? 'slate'}
+										aria-label="Category color"
+										onchange={(e) => {
+											cat.color = (e.currentTarget as HTMLSelectElement).value as BulletinToneId;
+											ensureDraftBulletin();
+										}}
+									>
+										{#each BULLETIN_TONE_OPTIONS as tone (tone.id)}
+											<option value={tone.id}>{tone.label}</option>
+										{/each}
+									</select>
+									<select
+										class="cf-input cf-bul-mini"
+										value={cat.icon ?? 'megaphone'}
+										aria-label="Category icon"
+										onchange={(e) => {
+											cat.icon = (e.currentTarget as HTMLSelectElement).value as BulletinIconId;
+											ensureDraftBulletin();
+										}}
+									>
+										{#each BULLETIN_ICON_OPTIONS as ico (ico.id)}
+											<option value={ico.id}>{ico.label}</option>
+										{/each}
+									</select>
+									<DragToggle
+										checked={cat.visible !== false}
+										ariaLabel="Show {cat.label} category"
+										onchange={(next) => {
+											cat.visible = next;
+											ensureDraftBulletin();
+										}}
+									/>
+									<button
+										type="button"
+										class="cf-btn cf-bul-del"
+										disabled={bul.categories.length <= 1}
+										title={bul.categories.length <= 1 ? 'Keep at least one category' : 'Remove category'}
+										onclick={() => removeBulletinCategory(cat.id)}
+									>
+										Remove
+									</button>
+								</div>
+							{/each}
+						</div>
+					</section>
+
+					<section class="cf-tray">
+						<div class="cf-tray-head">
+							<span class="cf-head-ico">
+								<BulletinIcon id="cpu" size={14} />
+								<h2>Track tags</h2>
+							</span>
+							<button type="button" class="cf-btn" onclick={addBulletinTrack}>+ Add track</button>
+						</div>
+						<div class="cf-tray-body">
+							{#if bul.tracks.length === 0}
+								<div class="cf-row">
+									<div class="cf-row-copy">
+										<span class="cf-muted">No track tags configured. Add one above (e.g. Hardware, Software, Firmware).</span>
+									</div>
+								</div>
+							{:else}
+								{#each bul.tracks as trk (trk.id)}
+									<div class="cf-bul-row">
+										<span class="cf-bul-preview">
+											<BulletinIcon id={trk.icon ?? 'tag'} size={11} />
+											{trk.label || 'Untitled'}
+										</span>
+										<input
+											class="cf-input cf-bul-name"
+											type="text"
+											value={trk.label}
+											placeholder="Label"
+											aria-label="Track label"
+											oninput={(e) => {
+												trk.label = (e.currentTarget as HTMLInputElement).value;
+												ensureDraftBulletin();
+											}}
+										/>
+										<select
+											class="cf-input cf-bul-mini"
+											value={trk.icon ?? 'tag'}
+											aria-label="Track icon"
+											onchange={(e) => {
+												trk.icon = (e.currentTarget as HTMLSelectElement).value as BulletinIconId;
+												ensureDraftBulletin();
+											}}
+										>
+											{#each BULLETIN_ICON_OPTIONS as ico (ico.id)}
+												<option value={ico.id}>{ico.label}</option>
+											{/each}
+										</select>
+										<DragToggle
+											checked={trk.visible !== false}
+											ariaLabel="Show {trk.label} track"
+											onchange={(next) => {
+												trk.visible = next;
+												ensureDraftBulletin();
+											}}
+										/>
+										<button
+											type="button"
+											class="cf-btn cf-bul-del"
+											onclick={() => removeBulletinTrack(trk.id)}
+										>
+											Remove
+										</button>
+									</div>
+								{/each}
+							{/if}
 						</div>
 					</section>
 
@@ -3265,6 +3531,81 @@
 		display: flex;
 		align-items: center;
 		gap: 8px;
+	}
+	.cf-bul-select {
+		min-width: 170px;
+	}
+	.cf-bul-row {
+		display: flex;
+		align-items: center;
+		flex-wrap: wrap;
+		gap: 8px;
+		padding: 10px 14px;
+		border-bottom: 1px solid var(--color-border);
+	}
+	.cf-bul-row:last-child {
+		border-bottom: none;
+	}
+	.cf-bul-preview {
+		display: inline-flex;
+		align-items: center;
+		gap: 5px;
+		min-width: 106px;
+		padding: 3px 9px;
+		border-radius: 999px;
+		font-size: 11px;
+		font-weight: 600;
+		background: var(--color-tray);
+		border: 1px solid var(--color-border);
+		color: var(--color-fg-muted);
+		justify-content: center;
+	}
+	.cf-bul-preview.tone-slate {
+		background: color-mix(in srgb, #64748b 11%, transparent);
+		border-color: color-mix(in srgb, #64748b 25%, transparent);
+		color: #475569;
+	}
+	.cf-bul-preview.tone-blue {
+		background: color-mix(in srgb, #2563eb 11%, transparent);
+		border-color: color-mix(in srgb, #2563eb 25%, transparent);
+		color: #1d4ed8;
+	}
+	.cf-bul-preview.tone-green {
+		background: color-mix(in srgb, #16a34a 11%, transparent);
+		border-color: color-mix(in srgb, #16a34a 25%, transparent);
+		color: #15803d;
+	}
+	.cf-bul-preview.tone-amber {
+		background: color-mix(in srgb, #d97706 11%, transparent);
+		border-color: color-mix(in srgb, #d97706 25%, transparent);
+		color: #b45309;
+	}
+	.cf-bul-preview.tone-rose {
+		background: color-mix(in srgb, #e11d48 11%, transparent);
+		border-color: color-mix(in srgb, #e11d48 25%, transparent);
+		color: #be123c;
+	}
+	.cf-bul-preview.tone-violet {
+		background: color-mix(in srgb, #7c3aed 11%, transparent);
+		border-color: color-mix(in srgb, #7c3aed 25%, transparent);
+		color: #6d28d9;
+	}
+	:global([data-theme='dark']) .cf-bul-preview.tone-slate { color: #cbd5e1; }
+	:global([data-theme='dark']) .cf-bul-preview.tone-blue { color: #93c5fd; }
+	:global([data-theme='dark']) .cf-bul-preview.tone-green { color: #86efac; }
+	:global([data-theme='dark']) .cf-bul-preview.tone-amber { color: #fcd34d; }
+	:global([data-theme='dark']) .cf-bul-preview.tone-rose { color: #fda4af; }
+	:global([data-theme='dark']) .cf-bul-preview.tone-violet { color: #c4b5fd; }
+	.cf-bul-name {
+		flex: 1;
+		min-width: 120px;
+	}
+	.cf-bul-mini {
+		width: 122px;
+	}
+	.cf-bul-del:disabled {
+		opacity: 0.45;
+		cursor: not-allowed;
 	}
 
 	@media (max-width: 900px) {

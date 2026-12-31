@@ -25,7 +25,9 @@
 			path === '/queue' ||
 			path === '/queue/' ||
 			path === '/completed' ||
-			path === '/completed/'
+			path === '/completed/' ||
+			path === '/bulletin' ||
+			path === '/bulletin/'
 		);
 	}
 
@@ -100,6 +102,7 @@
 		};
 
 		const onKeydown = (e: KeyboardEvent) => {
+			if (document.documentElement.getAttribute('data-modal-open') === 'true') return;
 			const combo = normalizeKeyboardEvent(e);
 			if (!combo) return;
 			const upperCombo = combo.toUpperCase();
@@ -168,6 +171,7 @@
 		let syncTimer: ReturnType<typeof setTimeout> | null = null;
 		let dirtyWhileHidden = false;
 
+		let lastSyncAt = Date.now();
 		const triggerLiveSync = () => {
 			if (document.visibilityState === 'hidden') {
 				dirtyWhileHidden = true;
@@ -176,13 +180,22 @@
 			if (syncTimer) clearTimeout(syncTimer);
 			syncTimer = setTimeout(() => {
 				syncTimer = null;
+				lastSyncAt = Date.now();
 				void invalidateAll();
 			}, 250);
 		};
 
 		const onVisibility = () => {
-			if (document.visibilityState === 'visible' && dirtyWhileHidden) {
-				dirtyWhileHidden = false;
+			if (document.visibilityState === 'visible') {
+				if (dirtyWhileHidden || Date.now() - lastSyncAt >= 15_000) {
+					dirtyWhileHidden = false;
+					triggerLiveSync();
+				}
+			}
+		};
+
+		const onFocus = () => {
+			if (Date.now() - lastSyncAt >= 15_000) {
 				triggerLiveSync();
 			}
 		};
@@ -196,6 +209,8 @@
 					if (
 						payload.topic === 'config' ||
 						payload.topic === 'priority' ||
+						payload.topic === 'bulletin' ||
+						payload.topic === 'checklist' ||
 						((payload.topic === 'queue' || payload.topic === 'completed') &&
 							(p === '/' || p.startsWith('/queue') || p.startsWith('/completed'))) ||
 						(payload.topic === 'ship' && payload.shipId && p.includes(payload.shipId))
@@ -207,6 +222,7 @@
 				}
 			});
 			document.addEventListener('visibilitychange', onVisibility);
+			window.addEventListener('focus', onFocus);
 		}
 
 		return () => {
@@ -214,6 +230,7 @@
 			if (syncTimer) clearTimeout(syncTimer);
 			es?.close();
 			document.removeEventListener('visibilitychange', onVisibility);
+			window.removeEventListener('focus', onFocus);
 			window.removeEventListener('urtk-preferences-changed', onPrefsChanged);
 			window.removeEventListener('storage', onStorage);
 			window.removeEventListener('keydown', onKeydown);
@@ -223,7 +240,7 @@
 </script>
 
 {@render children()}
-<BottomNavBar />
+<BottomNavBar bulletinUnread={data.bulletinUnreadCount ?? 0} />
 <OnboardingTour
 	customSteps={data.yswsOnboarding?.reviewerSteps ?? []}
 	isElevated={Boolean(data.isElevatedReviewer)}
@@ -261,6 +278,7 @@
 	:global(.ov-topbar),
 	:global(.q-topbar),
 	:global(.c-topbar),
+	:global(.b-topbar),
 	:global(.st-topbar),
 	:global(.cf-topbar),
 	:global(.dc-topbar) {

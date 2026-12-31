@@ -8,7 +8,8 @@ import type {
 	ReviewFlag,
 	RubricItem,
 	ShipSnapshot,
-	SlackEmojiMap
+	SlackEmojiMap,
+	SlackEmojiSearchItem
 } from '@urtk/types';
 import { clearClientCache, readClientCache, writeClientCache } from './client-cache';
 
@@ -271,13 +272,65 @@ export function createHttpAdapter(
 			if (!emojisEndpoint || names.length === 0) return {};
 			try {
 				const sep = emojisEndpoint.includes('?') ? '&' : '?';
-				const res = await fetch(`${emojisEndpoint}${sep}names=${encodeURIComponent(names.join(','))}`);
+				const res = await fetch(`${emojisEndpoint}${sep}names=${encodeURIComponent(names.slice(0, 100).join(','))}`);
 				if (!res.ok) return {};
-				const data = (await res.json()) as SlackEmojiMap;
-				return data ?? {};
+				const data = (await res.json()) as SlackEmojiMap | { emojis?: SlackEmojiMap };
+				if (data && typeof data === 'object' && 'emojis' in data && data.emojis && typeof data.emojis === 'object') {
+					return data.emojis;
+				}
+				return (data as SlackEmojiMap) ?? {};
 			} catch {
 				return {};
 			}
+		},
+		...(emojisEndpoint
+			? {
+					async searchSlackEmojis(query: string, limit = 24): Promise<SlackEmojiSearchItem[]> {
+						const q = query.trim().toLowerCase();
+						if (!q) return [];
+						try {
+							const sep = emojisEndpoint.includes('?') ? '&' : '?';
+							const res = await fetch(
+								`${emojisEndpoint}${sep}q=${encodeURIComponent(q)}&limit=${Math.max(1, Math.min(50, limit))}`
+							);
+							if (!res.ok) return [];
+							const data = (await res.json()) as {
+								items?: SlackEmojiSearchItem[];
+								emojis?: SlackEmojiMap;
+							};
+							if (Array.isArray(data.items)) return data.items;
+							return Object.entries(data.emojis ?? {}).map(([name, imageUrl]) => ({
+								name,
+								imageUrl,
+								aliasOf: null
+							}));
+						} catch {
+							return [];
+						}
+					}
+				}
+			: {}),
+		async uploadImage(file: File, prefix = 'reviews'): Promise<string> {
+			const form = new FormData();
+			form.append('file', file);
+			form.append('prefix', prefix);
+			const res = await fetch('/api/uploads/image', {
+				method: 'POST',
+				body: form
+			});
+			const payload = (await res.json().catch(() => ({}))) as { url?: string; error?: string };
+			if (!res.ok) {
+				throw new Error(
+					payload.error ||
+						(res.status === 503
+							? 'Image uploads are not configured. Set R2 credentials in Program Config → Environment.'
+							: 'Image upload failed.')
+				);
+			}
+			if (!payload.url || typeof payload.url !== 'string') {
+				throw new Error('Server did not return an image URL.');
+			}
+			return payload.url;
 		}
 	};
 }
