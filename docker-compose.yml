@@ -1,0 +1,74 @@
+services:
+  urtk:
+    image: ghcr.io/httperry/urtk:latest
+    # Uncomment to build locally instead of pulling from GHCR:
+    # build: .
+    restart: unless-stopped
+    ports:
+      - "${PORT:-3000}:3000"
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      PORT: "3000"
+      URTK_GIT_CACHE_DIR: /app/data/git-cache
+      URTK_CONFIG_STATE_PATH: /app/data/ysws-config.json
+      URTK_PRIORITY_STATE_PATH: /app/data/queue-priority.json
+      URTK_ONBOARDING_STATE_PATH: /app/data/onboarding-state.json
+      URTK_BULLETIN_STATE_PATH: /app/data/bulletin.json
+      URTK_RUBRIC_STATE_PATH: /app/data/rubric.json
+      # Set FART_URL=http://fart:3176 and CACA_URL=http://caca:8080 when running with --profile hardware
+      FART_URL: ${FART_URL:-}
+      CACA_URL: ${CACA_URL:-}
+    volumes:
+      - ./modules:/app/modules:ro
+      - ./secrets:/home/node/.config/urtk/secrets:ro
+      - ./data:/app/data
+
+  fart:
+    image: ghcr.io/httperry/fart:latest
+    profiles: ["hardware"]
+    restart: unless-stopped
+    # Internal Compose network only — proxied through URTK, never published to the host.
+    expose:
+      - "3176"
+    environment:
+      PORT: "3176"
+      GITHUB_APP_ID: ${GITHUB_APP_ID:-}
+      GITHUB_APP_CLIENT_ID: ${GITHUB_APP_CLIENT_ID:-}
+      GITHUB_APP_INSTALLATION_ID: ${GITHUB_APP_INSTALLATION_ID:-}
+      GITHUB_APP_PRIVATE_KEY_PATH: ${GITHUB_APP_PRIVATE_KEY_PATH:-}
+      GITHUB_APP_PRIVATE_KEY: ${GITHUB_APP_PRIVATE_KEY:-}
+      GITHUB_TOKEN: ${GITHUB_TOKEN:-}
+      GITLAB_TOKEN: ${GITLAB_TOKEN:-}
+      CODEBERG_TOKEN: ${CODEBERG_TOKEN:-}
+    volumes:
+      - ./secrets:/secrets:ro
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:3176/up').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
+        ]
+      interval: 30s
+      timeout: 5s
+      start_period: 15s
+      retries: 3
+
+  caca:
+    image: ghcr.io/httperry/caca:latest
+    profiles: ["hardware"]
+    restart: unless-stopped
+    # Internal Compose network only — proxied through URTK at /caca/, never published to the host.
+    expose:
+      - "8080"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      PORT: "8080"
+      TRUST_PROXY: "1"

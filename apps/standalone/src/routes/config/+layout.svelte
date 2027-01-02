@@ -134,7 +134,14 @@
 	let lastSyncedEnvJson = JSON.stringify(initialEnvRows);
 	let draft = $state<YswsConfig>(initialResolved);
 	let savedSnapshot = $state<string>(lastSyncedResolvedJson);
-	let activeSection = $derived<ConfigSectionId>((page.params.section as ConfigSectionId | undefined) ?? 'general');
+	let isModulesRoute = $derived(
+		page.url.pathname === '/config/modules' || page.url.pathname === '/config/modules/'
+	);
+	let activeSection = $derived<ConfigSectionId>(
+		isModulesRoute
+			? 'modules'
+			: ((page.params.section as ConfigSectionId | undefined) ?? 'general')
+	);
 	let filterQuery = $state('');
 	let searchExpanded = $state(false);
 	let effectiveTheme = $state<'light' | 'dark'>('light');
@@ -335,27 +342,33 @@
 		}
 	];
 
-	let MODULE_CATALOG = $derived<ModuleDef[]>([
-		...BUILTIN_MODULE_CATALOG,
-		...(data.loadedModules ?? []).map((m) => ({
-			id: m.id,
-			name: m.name,
-			category: (
-				m.category === 'Time tracker' ||
-				m.category === 'Past projects' ||
-				m.category === 'Hardware / EDA' ||
-				m.category === 'Integration'
-					? m.category
-					: m.kind === 'past_projects'
-						? 'Past projects'
-						: 'Time tracker'
-			) as ModuleDef['category'],
-			description: m.description,
-			adapterKind: 'external' as const,
-			requiredEnv: m.requiredEnv,
-			trackerId: m.trackerId
-		}))
-	]);
+	let MODULE_CATALOG = $derived<ModuleDef[]>(
+		isModulesRoute
+			? BUILTIN_MODULE_CATALOG
+			: [
+					...BUILTIN_MODULE_CATALOG,
+					...(data.loadedModules ?? []).map((m) => ({
+						id: m.id,
+						name: m.name,
+						category: (
+							m.category === 'Time tracker' ||
+							m.category === 'Past projects' ||
+							m.category === 'Hardware / EDA' ||
+							m.category === 'Integration'
+								? m.category
+								: m.kind === 'past_projects'
+									? 'Past projects'
+									: m.kind === 'tracker'
+										? 'Time tracker'
+										: 'Integration'
+						) as ModuleDef['category'],
+						description: m.description,
+						adapterKind: 'external' as const,
+						requiredEnv: m.requiredEnv,
+						trackerId: m.trackerId
+					}))
+				]
+	);
 
 	// Custom sandboxed module installer
 	let customModName = $state('');
@@ -1631,11 +1644,14 @@
 					</section>
 
 				{:else if activeSection === 'modules'}
+					{#if isModulesRoute}
+						{@render children()}
+					{/if}
 					<section class="cf-tray">
 						<div class="cf-tray-head">
 							<span class="cf-head-ico">
 								<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/></svg>
-								<h2>Installed modules</h2>
+								<h2>{isModulesRoute ? 'Built-in modules' : 'Installed modules'}</h2>
 							</span>
 							<span class="cf-pill">{MODULE_CATALOG.filter((m) => isModuleInstalled(m)).length} / {MODULE_CATALOG.length} active</span>
 						</div>
@@ -2628,7 +2644,9 @@
 		</main>
 	</div>
 </div>
-{@render children()}
+{#if !isModulesRoute}
+	{@render children()}
+{/if}
 
 <style>
 	.cf-shell {

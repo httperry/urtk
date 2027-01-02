@@ -3,7 +3,12 @@ import { checkHostHealth, isHostConnectorConfigured } from '$lib/server/connecto
 import { engineHealth } from '$lib/server/engine';
 import { listEnvStatuses } from '$lib/server/env-config';
 import { getHwViewerStatusSnapshot } from '$lib/server/hw-viewer-sidecar';
-import { getExternalModuleMetadata, loadExternalModules } from '$lib/server/modules';
+import {
+	getExternalModuleMetadata,
+	listModuleSummaries,
+	loadExternalModules,
+	type ExternalModuleSummary
+} from '$lib/server/modules';
 import {
 	ensureSetupPasswordAnnounced,
 	isSetupCompleted,
@@ -50,6 +55,7 @@ export const load: PageServerLoad = async ({ locals, cookies }) => {
 			engine: { ok: false },
 			hwViewer: { ok: false, mode: 'disabled' as const, reason: undefined },
 			loadedModules: [] as Array<{ id: string; name: string; kind: string }>,
+			configurableModules: [] as ExternalModuleSummary[],
 			gitAuth: {
 				mode: 'none' as 'app' | 'pat' | 'none',
 				appClientId: '',
@@ -65,7 +71,14 @@ export const load: PageServerLoad = async ({ locals, cookies }) => {
 		};
 	}
 
-	const envByKey = new Map(listEnvStatuses().map((e) => [e.key, e]));
+	const envStatuses = listEnvStatuses();
+	const envByKey = new Map(envStatuses.map((e) => [e.key, e]));
+	const envLookup = new Map(
+		envStatuses.map((e) => [
+			e.key,
+			{ isSet: e.isSet, value: e.value, masked: e.masked, source: e.source }
+		])
+	);
 	const appClientId = envByKey.get('GITHUB_APP_CLIENT_ID')?.value ?? '';
 	const appId = envByKey.get('GITHUB_APP_ID')?.value ?? '';
 	const appInstallationId = envByKey.get('GITHUB_APP_INSTALLATION_ID')?.value ?? '';
@@ -81,7 +94,7 @@ export const load: PageServerLoad = async ({ locals, cookies }) => {
 				? 'pat'
 				: 'none';
 
-	const [, dbHealth, engine, hwViewer, loadedModules, rubricItems] = await Promise.all([
+	const [, dbHealth, engine, hwViewer, loadedModules, allSummaries, rubricItems] = await Promise.all([
 		loadExternalModules(),
 		dbConfigured
 			? checkHostHealth()
@@ -89,8 +102,10 @@ export const load: PageServerLoad = async ({ locals, cookies }) => {
 		engineHealth(),
 		getHwViewerStatusSnapshot(),
 		getExternalModuleMetadata(),
+		listModuleSummaries(envLookup),
 		Promise.resolve(store.listRubric())
 	]);
+	const configurableModules = allSummaries.filter((m) => m.hasSetup && m.setup);
 
 	return {
 		isElevated: true,
@@ -119,6 +134,7 @@ export const load: PageServerLoad = async ({ locals, cookies }) => {
 			name: m.name,
 			kind: m.kind
 		})),
+		configurableModules,
 		gitAuth: {
 			mode: gitAuthMode,
 			appClientId,

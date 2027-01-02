@@ -4,6 +4,8 @@
 	import BrandMark from '$lib/components/BrandMark.svelte';
 	import DragSegment from '$lib/components/DragSegment.svelte';
 	import DragToggle from '$lib/components/DragToggle.svelte';
+	import ModuleSetupForm from '$lib/components/ModuleSetupForm.svelte';
+	import type { ExternalModuleSummary, ModuleFieldStatus } from '$lib/server/modules';
 	import {
 		applyThemePreference,
 		loadPreferences,
@@ -557,6 +559,27 @@
 		};
 	});
 
+	let configurableModules = $state<ExternalModuleSummary[]>(
+		untrack(() => (data.configurableModules ?? []) as ExternalModuleSummary[])
+	);
+
+	function updateModuleFieldStatuses(moduleId: string, next: Record<string, ModuleFieldStatus>) {
+		configurableModules = configurableModules.map((m) => {
+			if (m.id !== moduleId) return m;
+			const merged = { ...m.fieldStatuses, ...next };
+			const missingEnv = m.requiredEnv.filter((key) => {
+				if (merged[key]) return !merged[key].isSet;
+				return m.missingEnv.includes(key);
+			});
+			return {
+				...m,
+				fieldStatuses: merged,
+				missingEnv,
+				configured: missingEnv.length === 0
+			};
+		});
+	}
+
 	let showGitAuthStep = $derived(liveHwViewer.ok || liveHwViewer.mode !== 'disabled');
 
 	let STEPS = $derived([
@@ -568,10 +591,20 @@
 		{ id: 'policy', title: 'Queue & policy', short: 'Workflow defaults' },
 		{ id: 'checklist', title: "Reviewer's checklist", short: 'Starter items' },
 		{ id: 'tour', title: 'Reviewer tour', short: 'Steps & screenshots' },
+		...configurableModules.map((m) => ({
+			id: `mod:${m.id}`,
+			title: m.setup?.title || m.name,
+			short: `Optional · ${m.category}`
+		})),
 		{ id: 'launch', title: 'Ready to launch', short: 'Save & go live' }
 	]);
 
 	let activeStep = $derived(STEPS[Math.min(stepIndex, STEPS.length - 1)]);
+	let activeModuleStep = $derived(
+		activeStep?.id.startsWith('mod:')
+			? configurableModules.find((m) => `mod:${m.id}` === activeStep.id) ?? null
+			: null
+	);
 	let isLastStep = $derived(stepIndex === STEPS.length - 1);
 
 	let connectedServicesCount = $derived(
@@ -1770,6 +1803,30 @@
 												</div>
 											{/each}
 										{/if}
+									</div>
+
+								{:else if activeModuleStep && activeModuleStep.setup}
+									<div class="ob-form">
+										<div class="ob-inline-bar" style="border-top: 0; padding-top: 0; margin-bottom: 10px;">
+											<span class="ob-muted">
+												Optional external module (<strong>{activeModuleStep.name}</strong>). You can skip this step and update settings anytime under <a href="/config/modules">Program Config → Modules</a>.
+											</span>
+											<span
+												class="ob-badge"
+												class:is-ok={activeModuleStep.configured}
+												class:is-idle={!activeModuleStep.configured}
+											>
+												{activeModuleStep.configured ? 'Configured' : 'Optional'}
+											</span>
+										</div>
+										<ModuleSetupForm
+											moduleId={activeModuleStep.id}
+											setup={activeModuleStep.setup}
+											fieldStatuses={activeModuleStep.fieldStatuses}
+											hasTest={activeModuleStep.hasTest}
+											onstatuschange={(next) =>
+												updateModuleFieldStatuses(activeModuleStep.id, next)}
+										/>
 									</div>
 
 								{:else}
