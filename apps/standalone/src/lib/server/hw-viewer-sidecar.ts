@@ -194,7 +194,13 @@ export async function ensureHwViewerReady(): Promise<HwViewerStatus> {
 					'USER',
 					'LOGNAME',
 					'GITHUB_TOKEN',
-					'GITLAB_TOKEN'
+					'GITHUB_APP_CLIENT_ID',
+					'GITHUB_APP_ID',
+					'GITHUB_APP_INSTALLATION_ID',
+					'GITHUB_APP_PRIVATE_KEY_PATH',
+					'GITHUB_APP_PRIVATE_KEY',
+					'GITLAB_TOKEN',
+					'CODEBERG_TOKEN'
 				]) {
 					if (process.env[key] !== undefined) {
 						childEnv[key] = process.env[key];

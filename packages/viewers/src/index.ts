@@ -6,3 +6,4 @@ export { parseBomCsv, type BomColumnMap, type BomField, type BomParseResult, typ
 export { default as DrcReportViewer } from './DrcReportViewer.svelte';
 export { default as MarkdownViewer } from './MarkdownViewer.svelte';
 export { default as HardwarePreviewSlot } from './HardwarePreviewSlot.svelte';
+export { default as RepoCodeExplorer } from './RepoCodeExplorer.svelte';

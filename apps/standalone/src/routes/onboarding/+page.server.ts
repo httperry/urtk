@@ -1,8 +1,14 @@
 import type { PageServerLoad } from './$types';
 import { checkHostHealth, isHostConnectorConfigured } from '$lib/server/connector';
 import { engineHealth } from '$lib/server/engine';
+import { listEnvStatuses } from '$lib/server/env-config';
 import { getHwViewerStatusSnapshot } from '$lib/server/hw-viewer-sidecar';
 import { getExternalModuleMetadata, loadExternalModules } from '$lib/server/modules';
+import {
+	ensureSetupPasswordAnnounced,
+	isSetupCompleted,
+	isSetupUnlocked
+} from '$lib/server/setup-password';
 import { store } from '$lib/server/store';
 import {
 	canManageProgramConfig,
@@ -10,7 +16,7 @@ import {
 	getYswsConfigOverrideForSsr
 } from '$lib/server/ysws-config-store';
 
-export const load: PageServerLoad = async ({ locals }) => {
+export const load: PageServerLoad = async ({ locals, cookies }) => {
 	const reviewer = locals.reviewer;
 	const roles = reviewer?.roles ?? [];
 	const dbConfigured = isHostConnectorConfigured();
@@ -19,28 +25,61 @@ export const load: PageServerLoad = async ({ locals }) => {
 
 	const resolved = getResolvedYswsConfig();
 	const ssrOverride = getYswsConfigOverrideForSsr();
+	const onboardingCompleted = isSetupCompleted();
+	if (!onboardingCompleted) {
+		ensureSetupPasswordAnnounced();
+	}
+	const setupUnlocked = onboardingCompleted || isSetupUnlocked(cookies);
 
 	const branding = {
 		...resolved.branding,
 		...(ssrOverride?.branding ?? {})
 	};
 
-	if (!isElevated) {
+	if (!isElevated || !setupUnlocked) {
 		return {
-			isElevated: false,
+			isElevated,
+			setupUnlocked,
+			requiresSetupPassword: isElevated && !onboardingCompleted && !setupUnlocked,
 			usingMock,
 			reviewerName: reviewer?.name ?? 'Reviewer',
 			reviewerAvatarUrl: reviewer?.avatarUrl ?? null,
 			branding,
-			onboardingCompleted: Boolean(resolved.onboarding?.completed),
+			onboardingCompleted,
 			database: { configured: dbConfigured, connected: false, error: undefined },
 			engine: { ok: false },
 			hwViewer: { ok: false, mode: 'disabled' as const, reason: undefined },
 			loadedModules: [] as Array<{ id: string; name: string; kind: string }>,
+			gitAuth: {
+				mode: 'none' as 'app' | 'pat' | 'none',
+				appClientId: '',
+				appId: '',
+				appInstallationId: '',
+				hasAppPrivateKey: false,
+				hasPat: false,
+				hasGitlabToken: false,
+				hasCodebergToken: false
+			},
 			rubricItems: [],
 			initialConfig: null
 		};
 	}
+
+	const envByKey = new Map(listEnvStatuses().map((e) => [e.key, e]));
+	const appClientId = envByKey.get('GITHUB_APP_CLIENT_ID')?.value ?? '';
+	const appId = envByKey.get('GITHUB_APP_ID')?.value ?? '';
+	const appInstallationId = envByKey.get('GITHUB_APP_INSTALLATION_ID')?.value ?? '';
+	const appKeyPath = envByKey.get('GITHUB_APP_PRIVATE_KEY_PATH')?.value ?? '';
+	const hasAppPrivateKey = Boolean(appKeyPath || envByKey.get('GITHUB_APP_PRIVATE_KEY')?.isSet);
+	const hasPat = Boolean(envByKey.get('GITHUB_TOKEN')?.isSet);
+	const hasGitlabToken = Boolean(envByKey.get('GITLAB_TOKEN')?.isSet);
+	const hasCodebergToken = Boolean(envByKey.get('CODEBERG_TOKEN')?.isSet);
+	const gitAuthMode: 'app' | 'pat' | 'none' =
+		(appClientId || appId) && appInstallationId && (appKeyPath || hasAppPrivateKey)
+			? 'app'
+			: hasPat
+				? 'pat'
+				: 'none';
 
 	const [, dbHealth, engine, hwViewer, loadedModules, rubricItems] = await Promise.all([
 		loadExternalModules(),
@@ -55,11 +94,13 @@ export const load: PageServerLoad = async ({ locals }) => {
 
 	return {
 		isElevated: true,
+		setupUnlocked: true,
+		requiresSetupPassword: false,
 		usingMock,
 		reviewerName: reviewer?.name ?? 'You',
 		reviewerAvatarUrl: reviewer?.avatarUrl ?? null,
 		branding,
-		onboardingCompleted: Boolean(resolved.onboarding?.completed),
+		onboardingCompleted,
 		database: {
 			configured: dbHealth.configured,
 			connected: dbHealth.connected,
@@ -78,6 +119,16 @@ export const load: PageServerLoad = async ({ locals }) => {
 			name: m.name,
 			kind: m.kind
 		})),
+		gitAuth: {
+			mode: gitAuthMode,
+			appClientId,
+			appId,
+			appInstallationId,
+			hasAppPrivateKey,
+			hasPat,
+			hasGitlabToken,
+			hasCodebergToken
+		},
 		rubricItems,
 		initialConfig: {
 			id: resolved.id,

@@ -25,6 +25,7 @@
 		FileTree,
 		HardwarePreviewSlot,
 		MarkdownViewer,
+		RepoCodeExplorer,
 		parseBomCsv
 	} from '@urtk/viewers';
 	import ArrowLeft from 'phosphor-svelte/lib/ArrowLeft';
@@ -222,6 +223,35 @@
 	const SAFE_GH_SLUG_RE = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/;
 	const SAFE_GH_USER_RE = /^[a-zA-Z0-9-]+$/;
 	const SAFE_SHA_RE = /^[a-fA-F0-9]{7,40}$/;
+
+	function safeCodeRepoInfo(
+		raw: string | null | undefined
+	): { repoUrl: string; cloneUrl: string; slug: string } | null {
+		if (!raw) return null;
+		try {
+			const parsed = new URL(raw.trim());
+			if (parsed.protocol !== 'https:') return null;
+			const host = parsed.hostname.toLowerCase();
+			if (host !== 'github.com' && host !== 'gitlab.com' && host !== 'codeberg.org') return null;
+			const parts = parsed.pathname
+				.replace(/\/+$/, '')
+				.replace(/\.git$/i, '')
+				.split('/')
+				.filter(Boolean);
+			if (parts.length < 2) return null;
+			const segs = host === 'gitlab.com' ? parts : parts.slice(0, 2);
+			const safeSeg = /^[A-Za-z0-9._-]+$/;
+			if (segs.some((s) => !safeSeg.test(s) || s === '.' || s === '..')) return null;
+			const slug = segs.join('/');
+			return {
+				repoUrl: `https://${host}/${slug}`,
+				cloneUrl: `https://${host}/${slug}.git`,
+				slug
+			};
+		} catch {
+			return null;
+		}
+	}
 
 	function safeGithubRepoSlug(repoUrl?: string | null): string | null {
 		if (!repoUrl) return null;
@@ -3262,7 +3292,7 @@
 				<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 			<div
 				class="pane-scroll"
-				class:hw-flush={activeTab === 'hardware' || activeTab === 'diff' || (activeTab === 'code' && Boolean(ship.repoUrl?.includes('github.com/')))}
+				class:hw-flush={activeTab === 'hardware' || activeTab === 'diff' || (activeTab === 'code' && Boolean(safeCodeRepoInfo(ship.repoUrl)))}
 				role="region"
 				aria-label="Evidence viewer"
 				onmouseup={handleSelection}
@@ -3693,31 +3723,19 @@
 										: undefined}
 								/>
 							{:else if activeTab === 'code'}
-								{@const codeRepoSlug = safeGithubRepoSlug(ship.repoUrl)}
-								{#if codeRepoSlug}
-									{@const repoSlug = codeRepoSlug}
-									{@const cloneUrl = `https://github.com/${repoSlug}.git`}
+								{@const codeRepo = safeCodeRepoInfo(ship.repoUrl)}
+								{#if codeRepo}
+									{@const repoSlug = codeRepo.slug}
+									{@const cloneUrl = codeRepo.cloneUrl}
 									<div class="code-ide-wrap">
-										<iframe
-											class="code-ide-frame"
-											src="https://github1s.com/{repoSlug}"
-											title="VS Code viewer for {repoSlug}"
-											allow="clipboard-write"
-											referrerpolicy="no-referrer"
-											sandbox="allow-scripts allow-same-origin allow-forms"
-										></iframe>
-										<button
-											type="button"
-											class="code-spaces-fab"
-											onclick={() => {
+										<RepoCodeExplorer
+											repoUrl={codeRepo.repoUrl}
+											commitSha={ship.repoCommitSha}
+											onOpenSpaces={() => {
 												spacesTab = 'quickstart';
 												spacesModalOpen = true;
 											}}
-											title="How to open and run this repo in Hack Club Spaces"
-										>
-											<span>Open in Spaces</span>
-											<ArrowSquareOut size={12} weight="regular" />
-										</button>
+										/>
 									</div>
 									{#if spacesModalOpen}
 										{@const quickCmd = buildSpacesCommand(cloneUrl, ship.repoCommitSha)}
@@ -7452,39 +7470,7 @@
 		width: 100%;
 		height: 100%;
 		display: flex;
-		background: #1e1e1e;
-	}
-	.code-ide-frame {
-		flex: 1;
-		width: 100%;
-		height: 100%;
-		border: none;
-		display: block;
-	}
-	.code-spaces-fab {
-		position: absolute;
-		top: 6px;
-		right: 14px;
-		z-index: 10;
-		display: inline-flex;
-		align-items: center;
-		gap: 5px;
-		padding: 4px 10px;
-		border-radius: var(--r-pill);
-		border: 1px solid rgba(255, 255, 255, 0.16);
-		background: rgba(18, 18, 22, 0.85);
-		backdrop-filter: blur(8px);
-		color: #f4f4f5;
-		font-size: 11.5px;
-		font-weight: 500;
-		text-decoration: none;
-		cursor: pointer;
-		box-shadow: 0 4px 14px rgba(0, 0, 0, 0.3);
-		transition: background 120ms ease, border-color 120ms ease;
-	}
-	.code-spaces-fab:hover {
-		background: rgba(34, 34, 40, 0.95);
-		border-color: rgba(255, 255, 255, 0.3);
+		background: var(--color-code-bg);
 	}
 	.spaces-backdrop {
 		position: fixed;

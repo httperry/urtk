@@ -415,7 +415,7 @@
 				uploadError =
 					payload.error ||
 					(res.status === 503
-						? 'R2 image uploads are not configured. Set R2 credentials in Program Config → Environment.'
+						? 'Image uploads are not configured. Set URTK_UPLOAD_API_URL in Environment keys (or implement connector.uploadImage).'
 						: 'Image upload failed.');
 				return;
 			}

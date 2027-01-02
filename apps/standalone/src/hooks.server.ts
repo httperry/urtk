@@ -1,11 +1,19 @@
 import type { Handle } from '@sveltejs/kit';
 import { isMockDevMode, resolveReviewer } from '$lib/server/auth';
+import { proxyToCaca } from '$lib/server/caca-proxy';
 import { getHostConnector, isHostConnectorConfigured } from '$lib/server/connector';
 import { proxyToHwViewer } from '$lib/server/hw-viewer-sidecar';
 import { loadExternalModules } from '$lib/server/modules';
+import {
+	ensureSetupPasswordAnnounced,
+	isSetupCompleted,
+	isSetupUnlocked
+} from '$lib/server/setup-password';
 
 // Preload startup-configured external tracker / past-projects modules once on server boot.
 void loadExternalModules();
+// Generate & print boot-time setup password below startup logs until onboarding completes.
+ensureSetupPasswordAnnounced();
 
 const STATE_CHANGING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 
@@ -59,8 +67,10 @@ export const handle: Handle = async ({ event, resolve }) => {
 	const method = event.request.method.toUpperCase();
 
 	const isHwViewerRoute = pathname === '/hw-viewer' || pathname.startsWith('/hw-viewer/');
+	const isCacaRoute = pathname === '/caca' || pathname.startsWith('/caca/');
 	const isHwProxyRoute =
 		isHwViewerRoute ||
+		isCacaRoute ||
 		pathname.startsWith('/api/repos/') ||
 		pathname === '/api/easyeda-3d' ||
 		pathname.startsWith('/assets/');
@@ -122,10 +132,42 @@ export const handle: Handle = async ({ event, resolve }) => {
 		);
 	}
 
+	// While first-time onboarding is incomplete, block non-setup API calls until the boot password is verified.
+	const isSetupExemptApi =
+		isHealthRoute ||
+		isAuditProjectRoute ||
+		pathname === '/api/onboarding/unlock' ||
+		pathname === '/api/events' ||
+		pathname.startsWith('/api/config/asset/');
+	if (isApiRoute && !isSetupExemptApi && !isSetupCompleted()) {
+		if (!isSetupUnlocked(event.cookies)) {
+			return applySecurityHeaders(
+				new Response(JSON.stringify({ error: 'Setup password verification required' }), {
+					status: 403,
+					headers: { 'content-type': 'application/json; charset=utf-8' }
+				}),
+				false
+			);
+		}
+	}
+
 	const runResolved = () =>
 		connector?.runWithRequestContext && resolvedUserId
 			? connector.runWithRequestContext(resolvedUserId, async () => await resolve(event))
 			: resolve(event);
+
+	if (isCacaRoute) {
+		// Ensure trailing slash so caca's relative ./assets/* paths resolve under /caca/.
+		if (pathname === '/caca') {
+			return applySecurityHeaders(
+				new Response(null, { status: 307, headers: { location: `/caca/${search}` } }),
+				true
+			);
+		}
+		const subPath = pathname.slice('/caca'.length) || '/';
+		const res = await proxyToCaca(event.request, subPath, search);
+		return applySecurityHeaders(res, true);
+	}
 
 	if (isHwViewerRoute) {
 		const subPath = pathname === '/hw-viewer' ? '/' : pathname.slice('/hw-viewer'.length);

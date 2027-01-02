@@ -1,11 +1,11 @@
 import { json } from '@sveltejs/kit';
 import {
+	ImageUploadNotConfiguredError,
+	ImageUploadUpstreamError,
+	ImageUploadValidationError,
 	MAX_IMAGE_UPLOAD_BYTES,
-	R2NotConfiguredError,
-	R2UpstreamError,
-	R2ValidationError,
-	uploadImageToR2
-} from '$lib/server/r2-upload';
+	uploadImageToHost
+} from '$lib/server/image-upload';
 import { canManageProgramConfig } from '$lib/server/ysws-config-store';
 import type { RequestHandler } from './$types';
 
@@ -55,19 +55,19 @@ export const POST: RequestHandler = async ({ request, locals }) => {
 
 	try {
 		const bytes = new Uint8Array(await rawFile.arrayBuffer());
-		const uploaded = await uploadImageToR2(bytes, {
+		const uploaded = await uploadImageToHost(bytes, {
 			prefix,
 			declaredMime: rawFile.type
 		});
 		return json(uploaded, { status: 201 });
 	} catch (err) {
-		if (err instanceof R2NotConfiguredError) {
+		if (err instanceof ImageUploadNotConfiguredError) {
 			return json({ error: err.message }, { status: 503 });
 		}
-		if (err instanceof R2ValidationError) {
+		if (err instanceof ImageUploadValidationError) {
 			return json({ error: err.message }, { status: 400 });
 		}
-		if (err instanceof R2UpstreamError) {
+		if (err instanceof ImageUploadUpstreamError) {
 			return json({ error: err.message }, { status: 502 });
 		}
 		console.error('[api/uploads/image] unexpected error:', err);

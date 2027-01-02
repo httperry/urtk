@@ -102,6 +102,11 @@ export interface HostConnector {
 	): Promise<'ok' | 'not_found' | 'unsupported'>;
 	listCompletedReviews(): Promise<{ items: CompletedReviewItem[]; error?: string }>;
 	getActivitySeries(days?: number): Promise<ActivityPoint[]>;
+	/** Optional: forward a validated image upload to the host backend and return its public URL. */
+	uploadImage?(
+		bytes: Uint8Array,
+		options: { contentType: string; ext: string; prefix: string; filename: string }
+	): Promise<{ url: string; key?: string; contentType?: string; size?: number }>;
 	/** Optional request hook for external auth routes (e.g. OAuth login/callback/logout). */
 	handleRequest?(request: Request, url: URL): Promise<Response | null>;
 	/** Optional per-request context wrapper (e.g. AsyncLocalStorage for per-user request isolation). */

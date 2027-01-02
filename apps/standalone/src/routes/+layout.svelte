@@ -240,14 +240,16 @@
 </script>
 
 {@render children()}
-<BottomNavBar bulletinUnread={data.bulletinUnreadCount ?? 0} />
-<OnboardingTour
-	customSteps={data.yswsOnboarding?.reviewerSteps ?? []}
-	isElevated={Boolean(data.isElevatedReviewer)}
-	enabled={data.yswsOnboarding?.enabled ?? true}
-	allowSkip={data.yswsOnboarding?.allowSkip ?? true}
-	serverCompletedTours={data.serverCompletedTours ?? []}
-/>
+{#if data.onboardingCompleted !== false}
+	<BottomNavBar bulletinUnread={data.bulletinUnreadCount ?? 0} />
+	<OnboardingTour
+		customSteps={data.yswsOnboarding?.reviewerSteps ?? []}
+		isElevated={Boolean(data.isElevatedReviewer)}
+		enabled={data.yswsOnboarding?.enabled ?? true}
+		allowSkip={data.yswsOnboarding?.allowSkip ?? true}
+		serverCompletedTours={data.serverCompletedTours ?? []}
+	/>
+{/if}
 
 <style>
 	:global(html[data-reduced-motion='true'] *),

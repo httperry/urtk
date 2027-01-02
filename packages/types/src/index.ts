@@ -394,6 +394,6 @@ export interface ReviewAdapter {
 	loadSlackEmojis?(names: string[]): Promise<SlackEmojiMap>;
 	/** Optional: search custom Slack emojis for `:` autocomplete flyouts. */
 	searchSlackEmojis?(query: string, limit?: number): Promise<SlackEmojiSearchItem[]>;
-	/** Optional: upload a review image (e.g. R2 proxy) and return its public URL. */
+	/** Optional: forward a review image to the host backend and return its public URL. */
 	uploadImage?(file: File, prefix?: string): Promise<string>;
 }

@@ -107,9 +107,9 @@
 		return encoded.join('/');
 	}
 
-	function safeViewerBaseUrl(raw: string): string {
-		const trimmed = (raw || '/hw-viewer').trim().replace(/\/+$/, '');
-		if (!trimmed) return '/hw-viewer';
+	function safeViewerBaseUrl(raw: string, fallback = '/hw-viewer'): string {
+		const trimmed = (raw || fallback).trim().replace(/\/+$/, '');
+		if (!trimmed) return fallback;
 		if (trimmed.startsWith('/') && !trimmed.startsWith('//') && !trimmed.startsWith('/\\')) {
 			return trimmed;
 		}
@@ -119,7 +119,7 @@
 				return trimmed;
 			}
 		} catch {}
-		return '/hw-viewer';
+		return fallback;
 	}
 
 	function safeHttpUrl(raw: unknown): string | null {
@@ -153,7 +153,7 @@
 		return null;
 	});
 
-	const cleanViewerBase = $derived(safeViewerBaseUrl(viewerBaseUrl));
+	const cleanViewerBase = $derived(safeViewerBaseUrl(viewerBaseUrl, '/hw-viewer'));
 
 	const expectedOrigin = $derived.by(() => {
 		if (typeof window === 'undefined') return null;
@@ -490,7 +490,8 @@
 				class="hw-frame"
 				class:ready={loaded}
 				src={engineUrl}
-				title="Hardware file viewer for {repoSlug}"
+				title=""
+				aria-label="Hardware file viewer for {repoSlug}"
 				allow="fullscreen; clipboard-write"
 				referrerpolicy="no-referrer"
 				onload={() => {

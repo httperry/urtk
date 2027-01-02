@@ -2,6 +2,11 @@ import { json } from '@sveltejs/kit';
 import { isMockDevMode, resolveReviewer } from '$lib/server/auth';
 import { emitLiveEvent } from '$lib/server/live-events';
 import {
+	clearSetupUnlockCookie,
+	ensureSetupPasswordAnnounced,
+	invalidateSetupPassword
+} from '$lib/server/setup-password';
+import {
 	canManageProgramConfig,
 	getResolvedYswsConfig,
 	getYswsConfigOverride,
@@ -326,6 +331,12 @@ export const POST: RequestHandler = async ({ request, cookies }) => {
 		}
 	}
 	const resolved = setYswsConfigOverride(candidate);
+	if (resolved.onboarding?.completed) {
+		invalidateSetupPassword();
+		clearSetupUnlockCookie(cookies);
+	} else {
+		ensureSetupPasswordAnnounced();
+	}
 	emitLiveEvent('config');
 	return json({
 		ok: true,

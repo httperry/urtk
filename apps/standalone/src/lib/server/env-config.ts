@@ -56,10 +56,20 @@ export const ALLOWED_ENV_VARS: EnvVarDefinition[] = [
 		defaultValue: '3176'
 	},
 	{
+		key: 'CACA_URL',
+		group: 'Services & engine',
+		label: 'CAD Viewer (caca) URL',
+		description:
+			'Optional URL of a caca instance (e.g. http://127.0.0.1:8080 or https://caca.example.org). Proxied at /caca/ to add the CAD (caca) tab inside the Hardware viewer.',
+		placeholder: 'http://127.0.0.1:8080',
+		secret: false
+	},
+	{
 		key: 'URTK_AUDIT_API_KEY',
 		group: 'Security & audit',
 		label: 'Audit Endpoint Bearer Key',
-		description: 'Enables GET /api/audit/projects/:shipId (min 24 chars; returns 503 while unset)',
+		description:
+			'Optional. Lets external tools (e.g. fraud-check bots or second-pass audit scripts) read a ship’s project, maker, and time-tracker JSON via GET /api/audit/projects/:shipId using Authorization: Bearer <key>. Min 24 chars; leave blank to keep it disabled (503).',
 		placeholder: 'long-random-secret',
 		secret: true
 	},
@@ -72,52 +82,20 @@ export const ALLOWED_ENV_VARS: EnvVarDefinition[] = [
 		secret: true
 	},
 	{
-		key: 'R2_ACCOUNT_ID',
+		key: 'URTK_UPLOAD_API_URL',
 		group: 'Services & engine',
-		label: 'Cloudflare R2 Account ID',
-		description: 'Account ID used to build the default R2 S3-compatible endpoint',
-		placeholder: '0123456789abcdef0123456789abcdef',
+		label: 'Host Image Upload URL',
+		description: 'Optional host endpoint receiving multipart uploads (file, prefix) and returning { url }',
+		placeholder: 'https://host.example.org/api/uploads/image',
 		secret: false
 	},
 	{
-		key: 'R2_ENDPOINT',
+		key: 'URTK_UPLOAD_API_TOKEN',
 		group: 'Services & engine',
-		label: 'R2 / S3 Endpoint URL',
-		description: 'Optional custom S3-compatible endpoint (defaults to R2 Account ID endpoint)',
-		placeholder: 'https://<account-id>.r2.cloudflarestorage.com',
-		secret: false
-	},
-	{
-		key: 'R2_BUCKET',
-		group: 'Services & engine',
-		label: 'R2 Bucket Name',
-		description: 'Target bucket for server-proxied Bulletin image uploads',
-		placeholder: 'urtk-uploads',
-		secret: false
-	},
-	{
-		key: 'R2_ACCESS_KEY_ID',
-		group: 'Services & engine',
-		label: 'R2 Access Key ID',
-		description: 'S3-compatible access key ID for R2 image uploads (server-side only)',
-		placeholder: 'r2-access-key-id',
+		label: 'Host Image Upload Token',
+		description: 'Optional Bearer token sent to URTK_UPLOAD_API_URL (server-side only)',
+		placeholder: 'upload-bearer-token',
 		secret: true
-	},
-	{
-		key: 'R2_SECRET_ACCESS_KEY',
-		group: 'Services & engine',
-		label: 'R2 Secret Access Key',
-		description: 'S3-compatible secret access key for R2 image uploads (server-side only)',
-		placeholder: 'r2-secret-access-key',
-		secret: true
-	},
-	{
-		key: 'R2_PUBLIC_BASE_URL',
-		group: 'Services & engine',
-		label: 'R2 Public Base URL',
-		description: 'Public CDN/bucket base URL returned by POST /api/uploads/image',
-		placeholder: 'https://assets.example.org',
-		secret: false
 	},
 	{
 		key: 'URTK_EMOJIS_API_URL',
@@ -126,6 +104,70 @@ export const ALLOWED_ENV_VARS: EnvVarDefinition[] = [
 		description: 'Optional JSON endpoint returning { shortcode: imageUrl } for custom emojis & : flyout',
 		placeholder: 'https://example.org/api/emojis',
 		secret: false
+	},
+	{
+		key: 'GITHUB_APP_CLIENT_ID',
+		group: 'Services & engine',
+		label: 'GitHub App Client ID',
+		description: 'Optional (recommended for Hardware Viewer). Read-only GitHub App Client ID for isolated 5,000 req/hr public repo reads.',
+		placeholder: 'Iv23li…',
+		secret: false
+	},
+	{
+		key: 'GITHUB_APP_ID',
+		group: 'Services & engine',
+		label: 'GitHub App ID',
+		description: 'Optional numeric GitHub App ID (fallback when Client ID is not set).',
+		placeholder: '1234567',
+		secret: false
+	},
+	{
+		key: 'GITHUB_APP_INSTALLATION_ID',
+		group: 'Services & engine',
+		label: 'GitHub App Installation ID',
+		description: 'Installation ID from github.com/settings/installations/<ID>.',
+		placeholder: '987654321',
+		secret: false
+	},
+	{
+		key: 'GITHUB_APP_PRIVATE_KEY_PATH',
+		group: 'Services & engine',
+		label: 'GitHub App Private Key Path',
+		description: 'Path on the server to your GitHub App .pem private key (outside the repo, chmod 600).',
+		placeholder: '/path/to/app.private-key.pem',
+		secret: false
+	},
+	{
+		key: 'GITHUB_APP_PRIVATE_KEY',
+		group: 'Services & engine',
+		label: 'GitHub App Private Key (Inline / Base64)',
+		description: 'Optional base64-encoded or single-line PEM alternative to GITHUB_APP_PRIVATE_KEY_PATH.',
+		placeholder: 'base64-encoded PEM',
+		secret: true
+	},
+	{
+		key: 'GITHUB_TOKEN',
+		group: 'Services & engine',
+		label: 'GitHub Personal Access Token',
+		description: 'Optional alternative to a GitHub App (used only when no GitHub App is configured). Leave blank for anonymous 60 req/hr.',
+		placeholder: 'ghp_…',
+		secret: true
+	},
+	{
+		key: 'GITLAB_TOKEN',
+		group: 'Services & engine',
+		label: 'GitLab Access Token',
+		description: 'Optional read_api token for higher GitLab.com API limits in the Hardware Viewer.',
+		placeholder: 'glpat-…',
+		secret: true
+	},
+	{
+		key: 'CODEBERG_TOKEN',
+		group: 'Services & engine',
+		label: 'Codeberg Access Token',
+		description: 'Optional read-only token for higher Codeberg API limits in the Hardware Viewer.',
+		placeholder: 'token',
+		secret: true
 	}
 ];
 

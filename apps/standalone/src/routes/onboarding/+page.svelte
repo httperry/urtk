@@ -28,14 +28,38 @@
 		description?: string;
 	}
 
-	const STEPS = [
-		{ id: 'system', title: 'System check', short: 'Services & connector' },
-		{ id: 'branding', title: 'Program branding', short: 'Name & logo' },
-		{ id: 'policy', title: 'Queue & policy', short: 'Workflow defaults' },
-		{ id: 'checklist', title: "Reviewer's checklist", short: 'Starter items' },
-		{ id: 'tour', title: 'Reviewer tour', short: 'Steps & screenshots' },
-		{ id: 'launch', title: 'Ready to launch', short: 'Save & go live' }
-	] as const;
+	interface EnvRow {
+		key: string;
+		group: string;
+		label: string;
+		description: string;
+		placeholder: string;
+		secret: boolean;
+		isSet: boolean;
+		value: string;
+		masked: string | null;
+		source: 'env_file' | 'process' | 'unset';
+	}
+
+	const ENV_GROUP_LABELS: Record<string, string> = {
+		Database: 'Database',
+		'Auth & roles': 'Auth',
+		'Time trackers': 'Trackers',
+		'Services & engine': 'Services',
+		'Security & audit': 'Security',
+		Runtime: 'Runtime'
+	};
+
+	const GIT_AUTH_OPTIONS = [
+		{ id: 'app', label: 'GitHub App' },
+		{ id: 'pat', label: 'PAT' },
+		{ id: 'none', label: 'None (60/hr)' }
+	];
+
+	const GH_ISSUER_OPTIONS = [
+		{ id: 'client_id', label: 'Client ID' },
+		{ id: 'app_id', label: 'App ID' }
+	];
 
 	const BRANDING_OPTIONS = [
 		{ id: 'icon_text', label: 'Icon + Name' },
@@ -161,6 +185,166 @@
 	let newItemRequired = $state(true);
 	let addingItem = $state(false);
 
+	// First-boot setup password unlock state
+	let setupPassword = $state('');
+	let showSetupPassword = $state(false);
+	let unlockingSetup = $state(false);
+	let setupUnlockError = $state<string | null>(null);
+
+	async function submitSetupPassword(e: SubmitEvent) {
+		e.preventDefault();
+		if (unlockingSetup) return;
+		setupUnlockError = null;
+		const pw = setupPassword.trim();
+		if (!pw) {
+			setupUnlockError = 'Enter the setup password printed in your server terminal.';
+			return;
+		}
+		unlockingSetup = true;
+		try {
+			const res = await fetch('/api/onboarding/unlock', {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({ password: pw })
+			});
+			const payload = (await res.json().catch(() => ({}))) as { error?: string };
+			if (!res.ok) {
+				setupUnlockError = payload.error || 'Incorrect setup password.';
+				return;
+			}
+			// Full reload mounts the wizard with fresh SSR health checks, config, and checklist state.
+			window.location.reload();
+		} catch {
+			setupUnlockError = 'Network error verifying setup password.';
+		} finally {
+			unlockingSetup = false;
+		}
+	}
+
+	// Environment keys modal state (keeps /onboarding self-contained before setup completes)
+	let envModalOpen = $state(false);
+	let envLoading = $state(false);
+	let envSaving = $state(false);
+	let envLoadError = $state<string | null>(null);
+	let envFile = $state('.env');
+	let envVars = $state<EnvRow[]>([]);
+	let envDrafts = $state<Record<string, string>>({});
+	let envClears = $state<Record<string, boolean>>({});
+	let envGroupFilter = $state('All');
+	let envQuery = $state('');
+
+	let envGroupOptions = $derived.by(() => {
+		const groups = Array.from(new Set(envVars.map((v) => v.group)));
+		return [
+			{ id: 'All', label: 'All' },
+			...groups.map((g) => ({ id: g, label: ENV_GROUP_LABELS[g] ?? g }))
+		];
+	});
+
+	let visibleEnvRows = $derived.by(() => {
+		const q = envQuery.trim().toLowerCase();
+		return envVars.filter((row) => {
+			if (envGroupFilter !== 'All' && row.group !== envGroupFilter) return false;
+			if (!q) return true;
+			return (
+				row.key.toLowerCase().includes(q) ||
+				row.label.toLowerCase().includes(q) ||
+				row.description.toLowerCase().includes(q)
+			);
+		});
+	});
+
+	let envPendingUpdates = $derived.by(() => {
+		const updates: Record<string, string | null> = {};
+		for (const row of envVars) {
+			if (envClears[row.key]) {
+				if (row.isSet) updates[row.key] = null;
+				continue;
+			}
+			const draft = envDrafts[row.key] ?? '';
+			if (row.secret) {
+				if (draft.trim()) updates[row.key] = draft.trim();
+			} else if (draft.trim() !== (row.value ?? '').trim()) {
+				updates[row.key] = draft.trim() || null;
+			}
+		}
+		return updates;
+	});
+
+	let envPendingCount = $derived(Object.keys(envPendingUpdates).length);
+
+	function syncEnvDrafts(rows: EnvRow[]) {
+		const nextDrafts: Record<string, string> = {};
+		const nextClears: Record<string, boolean> = {};
+		for (const row of rows) {
+			nextDrafts[row.key] = row.secret ? '' : row.value ?? '';
+			nextClears[row.key] = false;
+		}
+		envDrafts = nextDrafts;
+		envClears = nextClears;
+	}
+
+	async function openEnvModal() {
+		envModalOpen = true;
+		envLoadError = null;
+		envQuery = '';
+		envGroupFilter = 'All';
+		envLoading = true;
+		try {
+			const res = await fetch('/api/config/env', { cache: 'no-store' });
+			const payload = (await res.json().catch(() => ({}))) as {
+				envFile?: string;
+				vars?: EnvRow[];
+				error?: string;
+			};
+			if (!res.ok) {
+				envLoadError = payload.error || 'Could not load environment keys.';
+				return;
+			}
+			envFile = payload.envFile ?? '.env';
+			envVars = payload.vars ?? [];
+			syncEnvDrafts(envVars);
+		} catch {
+			envLoadError = 'Network error loading environment keys.';
+		} finally {
+			envLoading = false;
+		}
+	}
+
+	function closeEnvModal() {
+		envModalOpen = false;
+	}
+
+	async function saveEnvModal() {
+		if (envSaving || envPendingCount === 0) return;
+		envSaving = true;
+		try {
+			const res = await fetch('/api/config/env', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ updates: envPendingUpdates })
+			});
+			const payload = (await res.json().catch(() => ({}))) as {
+				vars?: EnvRow[];
+				error?: string;
+			};
+			if (!res.ok) {
+				notify(payload.error || 'Failed to save environment keys', 'err');
+				return;
+			}
+			if (payload.vars) {
+				envVars = payload.vars;
+				syncEnvDrafts(envVars);
+			}
+			notify('Saved environment keys to .env');
+			await recheckHealth();
+		} catch {
+			notify('Network error saving environment keys', 'err');
+		} finally {
+			envSaving = false;
+		}
+	}
+
 	// Custom reviewer tour builder state
 	let reviewerSteps = $state<YswsReviewerTourStep[]>(
 		untrack(() =>
@@ -194,7 +378,200 @@
 		wordmarkDataUrl: data.initialConfig?.wordmarkUrl || undefined
 	});
 
-	let activeStep = $derived(STEPS[stepIndex]);
+	// Optional GitHub App / PAT / Forge API settings (shown when Hardware Viewer is enabled)
+	let gitAuthMode = $state<'app' | 'pat' | 'none'>(untrack(() => data.gitAuth?.mode ?? 'none'));
+	let ghAppClientId = $state(untrack(() => data.gitAuth?.appClientId ?? ''));
+	let ghAppId = $state(untrack(() => data.gitAuth?.appId ?? ''));
+	let ghAppIssuerKind = $state<'client_id' | 'app_id'>(
+		untrack(() => (data.gitAuth?.appClientId ? 'client_id' : data.gitAuth?.appId ? 'app_id' : 'client_id'))
+	);
+	let ghAppInstallationId = $state(untrack(() => data.gitAuth?.appInstallationId ?? ''));
+	let ghPemFileEl = $state<HTMLInputElement | null>(null);
+	let uploadingGhPem = $state(false);
+	let pemDragActive = $state(false);
+	let ghPemFilename = $state('');
+	let ghPat = $state('');
+	let glToken = $state('');
+	let cbToken = $state('');
+	let savingGitAuth = $state(false);
+	let gitAuthSaveState = $state<'idle' | 'saving' | 'saved' | 'error'>('idle');
+	let gitAuthSaveTimer: ReturnType<typeof setTimeout> | null = null;
+	let lastSavedGitAuthKey = $state(
+		untrack(() =>
+			JSON.stringify({
+				mode: data.gitAuth?.mode ?? 'none',
+				issuerKind: data.gitAuth?.appClientId ? 'client_id' : data.gitAuth?.appId ? 'app_id' : 'client_id',
+				clientId: (data.gitAuth?.appClientId ?? '').trim(),
+				appId: (data.gitAuth?.appId ?? '').trim(),
+				instId: (data.gitAuth?.appInstallationId ?? '').trim()
+			})
+		)
+	);
+	let savedGitAuthState = $state(
+		untrack(() => ({
+			hasAppPrivateKey: data.gitAuth?.hasAppPrivateKey ?? false,
+			hasPat: data.gitAuth?.hasPat ?? false,
+			hasGitlabToken: data.gitAuth?.hasGitlabToken ?? false,
+			hasCodebergToken: data.gitAuth?.hasCodebergToken ?? false
+		}))
+	);
+
+	async function uploadGhPemFile(file: File | null | undefined) {
+		if (!file || uploadingGhPem) return;
+		uploadingGhPem = true;
+		try {
+			const fd = new FormData();
+			fd.set('file', file);
+			const res = await fetch('/api/config/github-app-key', { method: 'POST', body: fd });
+			const payload = (await res.json().catch(() => ({}))) as {
+				ok?: boolean;
+				filename?: string;
+				error?: string;
+			};
+			if (!res.ok) {
+				notify(payload.error || 'Could not upload private key', 'err');
+				return;
+			}
+			savedGitAuthState = { ...savedGitAuthState, hasAppPrivateKey: true };
+			ghPemFilename = payload.filename || file.name;
+			notify('Private key saved securely (outside the repository, chmod 600).');
+		} catch {
+			notify('Network error uploading private key', 'err');
+		} finally {
+			uploadingGhPem = false;
+			if (ghPemFileEl) ghPemFileEl.value = '';
+		}
+	}
+
+	async function removeGhPemKey() {
+		if (uploadingGhPem) return;
+		uploadingGhPem = true;
+		try {
+			const res = await fetch('/api/config/github-app-key', { method: 'DELETE' });
+			if (!res.ok) {
+				notify('Could not remove private key', 'err');
+				return;
+			}
+			savedGitAuthState = { ...savedGitAuthState, hasAppPrivateKey: false };
+			ghPemFilename = '';
+			notify('Removed saved private key.');
+		} catch {
+			notify('Network error removing private key', 'err');
+		} finally {
+			uploadingGhPem = false;
+		}
+	}
+
+	function buildGitAuthUpdates(): { updates: Record<string, string | null>; snapKey: string } {
+		const updates: Record<string, string | null> = {};
+		const nextSnap = {
+			mode: gitAuthMode,
+			issuerKind: ghAppIssuerKind,
+			clientId: ghAppClientId.trim(),
+			appId: ghAppId.trim(),
+			instId: ghAppInstallationId.trim()
+		};
+		const snapKey = JSON.stringify(nextSnap);
+		if (gitAuthMode === 'app') {
+			const prev = JSON.parse(lastSavedGitAuthKey) as typeof nextSnap;
+			if (
+				prev.mode !== nextSnap.mode ||
+				prev.issuerKind !== nextSnap.issuerKind ||
+				prev.clientId !== nextSnap.clientId ||
+				prev.appId !== nextSnap.appId ||
+				prev.instId !== nextSnap.instId
+			) {
+				if (ghAppIssuerKind === 'client_id') {
+					updates.GITHUB_APP_CLIENT_ID = nextSnap.clientId || null;
+					updates.GITHUB_APP_ID = null;
+				} else {
+					updates.GITHUB_APP_ID = nextSnap.appId || null;
+					updates.GITHUB_APP_CLIENT_ID = null;
+				}
+				updates.GITHUB_APP_INSTALLATION_ID = nextSnap.instId || null;
+			}
+		}
+		if (gitAuthMode === 'pat' && ghPat.trim()) updates.GITHUB_TOKEN = ghPat.trim();
+		if (glToken.trim()) updates.GITLAB_TOKEN = glToken.trim();
+		if (cbToken.trim()) updates.CODEBERG_TOKEN = cbToken.trim();
+		return { updates, snapKey };
+	}
+
+	async function saveGitAuthSettings(silent = false) {
+		if (gitAuthSaveTimer) {
+			clearTimeout(gitAuthSaveTimer);
+			gitAuthSaveTimer = null;
+		}
+		const { updates, snapKey } = buildGitAuthUpdates();
+		if (Object.keys(updates).length === 0) return;
+		if (savingGitAuth) return;
+		savingGitAuth = true;
+		gitAuthSaveState = 'saving';
+		try {
+			const res = await fetch('/api/config/env', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ updates })
+			});
+			const payload = (await res.json().catch(() => ({}))) as {
+				vars?: EnvRow[];
+				error?: string;
+			};
+			if (!res.ok) {
+				gitAuthSaveState = 'error';
+				if (!silent) notify(payload.error || 'Failed to save API settings', 'err');
+				return;
+			}
+			const map = new Map((payload.vars ?? []).map((v) => [v.key, v]));
+			savedGitAuthState = {
+				...savedGitAuthState,
+				hasPat: Boolean(map.get('GITHUB_TOKEN')?.isSet),
+				hasGitlabToken: Boolean(map.get('GITLAB_TOKEN')?.isSet),
+				hasCodebergToken: Boolean(map.get('CODEBERG_TOKEN')?.isSet)
+			};
+			lastSavedGitAuthKey = snapKey;
+			if (updates.GITHUB_TOKEN) ghPat = '';
+			if (updates.GITLAB_TOKEN) glToken = '';
+			if (updates.CODEBERG_TOKEN) cbToken = '';
+			gitAuthSaveState = 'saved';
+		} catch {
+			gitAuthSaveState = 'error';
+			if (!silent) notify('Network error saving API settings', 'err');
+		} finally {
+			savingGitAuth = false;
+		}
+	}
+
+	$effect(() => {
+		const { updates } = buildGitAuthUpdates();
+		if (Object.keys(updates).length === 0) return;
+		if (gitAuthSaveTimer) clearTimeout(gitAuthSaveTimer);
+		gitAuthSaveTimer = setTimeout(() => {
+			void saveGitAuthSettings(true);
+		}, 600);
+		return () => {
+			if (gitAuthSaveTimer) {
+				clearTimeout(gitAuthSaveTimer);
+				gitAuthSaveTimer = null;
+			}
+		};
+	});
+
+	let showGitAuthStep = $derived(liveHwViewer.ok || liveHwViewer.mode !== 'disabled');
+
+	let STEPS = $derived([
+		{ id: 'system', title: 'System check', short: 'Services & connector' },
+		...(showGitAuthStep
+			? [{ id: 'git_auth', title: 'GitHub & APIs', short: 'Optional rate limits' }]
+			: []),
+		{ id: 'branding', title: 'Program branding', short: 'Name & logo' },
+		{ id: 'policy', title: 'Queue & policy', short: 'Workflow defaults' },
+		{ id: 'checklist', title: "Reviewer's checklist", short: 'Starter items' },
+		{ id: 'tour', title: 'Reviewer tour', short: 'Steps & screenshots' },
+		{ id: 'launch', title: 'Ready to launch', short: 'Save & go live' }
+	]);
+
+	let activeStep = $derived(STEPS[Math.min(stepIndex, STEPS.length - 1)]);
 	let isLastStep = $derived(stepIndex === STEPS.length - 1);
 
 	let connectedServicesCount = $derived(
@@ -355,7 +732,10 @@
 			targetMenuOpen = false;
 		};
 		const onDocKey = (e: KeyboardEvent) => {
-			if (e.key === 'Escape') targetMenuOpen = false;
+			if (e.key === 'Escape') {
+				targetMenuOpen = false;
+				if (envModalOpen) envModalOpen = false;
+			}
 		};
 		window.addEventListener('click', onDocClick);
 		window.addEventListener('keydown', onDocKey);
@@ -626,6 +1006,56 @@
 						</div>
 					</div>
 				</section>
+			{:else if data.requiresSetupPassword}
+				<section class="ob-tray ob-setup-gate">
+					<div class="ob-tray-head">
+						<span class="ob-gate-title">
+							<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+							<h2>First-time setup locked</h2>
+						</span>
+						<span class="ob-pill">Admin only</span>
+					</div>
+					<form class="ob-tray-body ob-gate-body" onsubmit={submitSetupPassword}>
+						<h1>Enter setup password</h1>
+						<p>
+							URTK generated a temporary setup password when the server booted and printed it
+							below the startup logs in the terminal. Other pages return <code>404</code> until
+							onboarding finishes.
+						</p>
+						<div class="ob-gate-input-row">
+							<div class="ob-gate-field">
+								<input
+									type={showSetupPassword ? 'text' : 'password'}
+									class="ob-input ob-gate-input"
+									placeholder="XXXX-XXXX-XXXX-XXXX"
+									bind:value={setupPassword}
+									autocomplete="off"
+									spellcheck="false"
+									aria-label="Setup password"
+									disabled={unlockingSetup}
+								/>
+								<button
+									type="button"
+									class="ob-gate-eye"
+									onclick={() => (showSetupPassword = !showSetupPassword)}
+									aria-label={showSetupPassword ? 'Hide setup password' : 'Show setup password'}
+								>
+									{#if showSetupPassword}
+										<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/><path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><line x1="2" y1="2" x2="22" y2="22"/></svg>
+									{:else}
+										<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
+									{/if}
+								</button>
+							</div>
+							<button type="submit" class="ob-btn-primary ob-gate-submit" disabled={unlockingSetup}>
+								{unlockingSetup ? 'Checking…' : 'Unlock setup'}
+							</button>
+						</div>
+						{#if setupUnlockError}
+							<p class="ob-gate-err" role="alert">{setupUnlockError}</p>
+						{/if}
+					</form>
+				</section>
 			{:else}
 				<div class="ob-hero">
 					<div>
@@ -755,7 +1185,180 @@
 											<button type="button" class="ob-btn" onclick={recheckHealth} disabled={checkingHealth}>
 												{checkingHealth ? 'Checking…' : 'Re-check health'}
 											</button>
-											<a class="ob-btn" href="/config/environment">Environment keys</a>
+											<button type="button" class="ob-btn" onclick={openEnvModal}>
+												Environment keys
+											</button>
+										</div>
+									</div>
+
+								{:else if activeStep.id === 'git_auth'}
+									<div class="ob-form">
+										<p class="ob-muted" style="margin: 0 0 6px;">
+											Optional. Controls how the Hardware Viewer authenticates to public repositories. Priority order: <strong>GitHub App</strong> → <strong>PAT</strong> → <strong>Anonymous (60 req/hr)</strong>. You can skip this step and configure it later in Environment keys.
+										</p>
+										<div class="ob-row">
+											<div class="ob-row-copy">
+												<strong>GitHub API auth</strong>
+												<span>Choose an isolated GitHub App, a personal token, or no auth</span>
+											</div>
+											<DragSegment
+												options={GIT_AUTH_OPTIONS}
+												value={gitAuthMode}
+												ariaLabel="GitHub API auth mode"
+												onchange={(v) => (gitAuthMode = v as 'app' | 'pat' | 'none')}
+											/>
+										</div>
+
+										{#if gitAuthMode === 'app'}
+											<div class="ob-row" style="flex-direction: column; align-items: stretch; gap: 8px;">
+												<div style="display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;">
+													<label class="ob-field-label" for="ob-gh-issuer">
+														{ghAppIssuerKind === 'client_id' ? 'Client ID (recommended)' : 'App ID'}
+													</label>
+													<DragSegment
+														options={GH_ISSUER_OPTIONS}
+														value={ghAppIssuerKind}
+														ariaLabel="GitHub App identifier type"
+														onchange={(v) => (ghAppIssuerKind = v as 'client_id' | 'app_id')}
+													/>
+												</div>
+												{#if ghAppIssuerKind === 'client_id'}
+													<input
+														id="ob-gh-issuer"
+														class="ob-input"
+														style="width: 100%;"
+														placeholder="e.g. Iv23li…"
+														bind:value={ghAppClientId}
+													/>
+												{:else}
+													<input
+														id="ob-gh-issuer"
+														class="ob-input"
+														style="width: 100%;"
+														placeholder="e.g. 1234567"
+														bind:value={ghAppId}
+													/>
+												{/if}
+											</div>
+											<div class="ob-row" style="flex-direction: column; align-items: stretch; gap: 6px;">
+												<label class="ob-field-label" for="ob-gh-inst-id">Installation ID</label>
+												<input
+													id="ob-gh-inst-id"
+													class="ob-input"
+													style="width: 100%;"
+													placeholder="e.g. 123456789 (from github.com/settings/installations/<ID>)"
+													bind:value={ghAppInstallationId}
+												/>
+											</div>
+											<div
+												class="ob-row"
+												role="region"
+												aria-label="GitHub App private key upload"
+												style="align-items: center; gap: 12px;"
+												ondragover={(e) => {
+													e.preventDefault();
+													pemDragActive = true;
+												}}
+												ondragleave={() => (pemDragActive = false)}
+												ondrop={(e) => {
+													e.preventDefault();
+													pemDragActive = false;
+													void uploadGhPemFile(e.dataTransfer?.files?.[0]);
+												}}
+											>
+												<div class="ob-row-copy">
+													<strong style="display: inline-flex; align-items: center; gap: 8px;">
+														Private key (.pem)
+														{#if savedGitAuthState.hasAppPrivateKey}
+															<span class="ob-badge is-ok">Uploaded</span>
+														{/if}
+													</strong>
+													<span>
+														{#if savedGitAuthState.hasAppPrivateKey}
+															{ghPemFilename ? `${ghPemFilename} saved securely on the server.` : 'Key stored securely outside the repository (chmod 600).'}
+														{:else}
+															Upload or drop the <code>.pem</code> file downloaded from GitHub (stored outside the repo, chmod 600).
+														{/if}
+													</span>
+												</div>
+												<div class="ob-actions-inline" style={pemDragActive ? 'outline: 2px dashed var(--fg); outline-offset: 4px; border-radius: 10px;' : ''}>
+													<input
+														bind:this={ghPemFileEl}
+														type="file"
+														accept=".pem,.key"
+														hidden
+														onchange={(e) => void uploadGhPemFile((e.currentTarget as HTMLInputElement).files?.[0])}
+													/>
+													{#if savedGitAuthState.hasAppPrivateKey}
+														<button type="button" class="ob-btn" onclick={removeGhPemKey} disabled={uploadingGhPem}>
+															Remove
+														</button>
+													{/if}
+													<button
+														type="button"
+														class="ob-btn"
+														onclick={() => ghPemFileEl?.click()}
+														disabled={uploadingGhPem}
+													>
+														{uploadingGhPem ? 'Uploading…' : savedGitAuthState.hasAppPrivateKey ? 'Replace .pem' : 'Upload .pem'}
+													</button>
+												</div>
+											</div>
+										{:else if gitAuthMode === 'pat'}
+											<div class="ob-row" style="flex-direction: column; align-items: stretch; gap: 6px;">
+												<label class="ob-field-label" for="ob-gh-pat">
+													GitHub Personal Access Token {#if savedGitAuthState.hasPat}<span class="ob-badge is-ok">Set</span>{/if}
+												</label>
+												<input
+													id="ob-gh-pat"
+													type="password"
+													class="ob-input"
+													style="width: 100%;"
+													placeholder={savedGitAuthState.hasPat ? 'Leave blank to keep saved token' : 'ghp_… (public read-only)'}
+													bind:value={ghPat}
+												/>
+											</div>
+										{:else}
+											<div class="ob-status-card">
+												<div class="ob-status-top">
+													<strong>Anonymous mode</strong>
+													<span class="ob-badge is-idle">60 req/hr</span>
+												</div>
+												<p>Works without any account or token for small reviews. You can switch to a GitHub App or PAT anytime in Environment keys.</p>
+											</div>
+										{/if}
+
+										<div class="ob-row" style="flex-direction: column; align-items: stretch; gap: 6px; border-top: 1px solid var(--border); padding-top: 12px; margin-top: 4px;">
+											<span class="ob-field-label">Other Git hosts (optional)</span>
+											<div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px; width: 100%;">
+												<input
+													type="password"
+													class="ob-input"
+													style="width: 100%;"
+													placeholder={savedGitAuthState.hasGitlabToken ? 'GitLab token (saved)' : 'GitLab read_api token'}
+													bind:value={glToken}
+												/>
+												<input
+													type="password"
+													class="ob-input"
+													style="width: 100%;"
+													placeholder={savedGitAuthState.hasCodebergToken ? 'Codeberg token (saved)' : 'Codeberg read token'}
+													bind:value={cbToken}
+												/>
+											</div>
+										</div>
+
+										<div class="ob-inline-bar">
+											<span class="ob-muted">
+												Stored only in your server's <code>.env</code> (never sent to browsers). Changes autosave.
+											</span>
+											{#if gitAuthSaveState === 'saving'}
+												<span class="ob-badge is-idle">Saving…</span>
+											{:else if gitAuthSaveState === 'saved'}
+												<span class="ob-badge is-ok">Saved</span>
+											{:else if gitAuthSaveState === 'error'}
+												<span class="ob-badge is-idle">Save failed</span>
+											{/if}
 										</div>
 									</div>
 
@@ -1234,9 +1837,15 @@
 									<button
 										type="button"
 										class="ob-btn-primary"
-										onclick={() => (stepIndex = Math.min(STEPS.length - 1, stepIndex + 1))}
+										disabled={savingGitAuth}
+										onclick={async () => {
+											if (activeStep.id === 'git_auth') {
+												await saveGitAuthSettings(false);
+											}
+											stepIndex = Math.min(STEPS.length - 1, stepIndex + 1);
+										}}
 									>
-										Continue
+										{savingGitAuth ? 'Saving…' : 'Continue'}
 									</button>
 								{:else}
 									<button
@@ -1255,6 +1864,151 @@
 			{/if}
 		</div>
 	</main>
+
+	{#if envModalOpen}
+		<div
+			class="ob-modal-backdrop"
+			role="presentation"
+			onclick={(e) => {
+				if (e.target === e.currentTarget) closeEnvModal();
+			}}
+		>
+			<div
+				class="ob-modal"
+				role="dialog"
+				aria-modal="true"
+				aria-labelledby="ob-env-title"
+			>
+				<div class="ob-modal-head">
+					<div class="ob-modal-title">
+						<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+							<rect x="3" y="11" width="18" height="11" rx="2" />
+							<path d="M7 11V7a5 5 0 0 1 10 0v4" />
+						</svg>
+						<h3 id="ob-env-title">Environment keys</h3>
+						<span class="ob-pill mono">{envFile}</span>
+					</div>
+					<button
+						type="button"
+						class="ob-modal-close"
+						aria-label="Close environment keys"
+						onclick={closeEnvModal}
+					>
+						<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+							<line x1="18" y1="6" x2="6" y2="18" />
+							<line x1="6" y1="6" x2="18" y2="18" />
+						</svg>
+					</button>
+				</div>
+
+				<div class="ob-modal-tools">
+					<input
+						class="ob-input ob-env-search"
+						type="search"
+						bind:value={envQuery}
+						placeholder="Filter keys..."
+						aria-label="Filter environment keys"
+					/>
+					{#if envGroupOptions.length > 2}
+						<DragSegment
+							options={envGroupOptions}
+							bind:value={envGroupFilter}
+							ariaLabel="Filter environment group"
+						/>
+					{/if}
+				</div>
+
+				<div class="ob-modal-body">
+					<p class="ob-env-note">
+						Allowlisted URTK keys only. Secret values are never sent back in plaintext — leave blank to keep the current value.
+					</p>
+
+					{#if envLoading}
+						<div class="ob-env-empty">Loading environment keys…</div>
+					{:else if envLoadError}
+						<div class="ob-gate-err" role="alert">{envLoadError}</div>
+					{:else if visibleEnvRows.length === 0}
+						<div class="ob-env-empty">No matching environment keys.</div>
+					{:else}
+						<div class="ob-env-list">
+							{#each visibleEnvRows as row (row.key)}
+								<div class="ob-env-row">
+									<div class="ob-env-meta">
+										<div class="ob-env-meta-top">
+											<strong>{row.label}</strong>
+											<code>{row.key}</code>
+											{#if row.isSet}
+												<span class="ob-badge is-ok">
+													{row.source === 'env_file' ? 'In .env' : 'From process'}
+												</span>
+											{:else}
+												<span class="ob-badge is-idle">Unset</span>
+											{/if}
+											{#if row.secret}
+												<span class="ob-badge is-info">Secret</span>
+											{/if}
+										</div>
+										<span class="ob-env-desc">{row.description}</span>
+									</div>
+									<div class="ob-env-controls">
+										{#if row.secret}
+											<input
+												class="ob-input ob-env-input"
+												type="password"
+												autocomplete="new-password"
+												disabled={!!envClears[row.key]}
+												placeholder={row.isSet
+													? `Set (${row.masked}) — paste to replace`
+													: row.placeholder}
+												bind:value={envDrafts[row.key]}
+												aria-label={row.key}
+											/>
+										{:else}
+											<input
+												class="ob-input ob-env-input"
+												type="text"
+												disabled={!!envClears[row.key]}
+												placeholder={row.placeholder}
+												bind:value={envDrafts[row.key]}
+												aria-label={row.key}
+											/>
+										{/if}
+										{#if row.isSet}
+											<button
+												type="button"
+												class="ob-env-clear-btn"
+												class:is-active={!!envClears[row.key]}
+												onclick={() => (envClears[row.key] = !envClears[row.key])}
+											>
+												{envClears[row.key] ? 'Undo' : 'Clear'}
+											</button>
+										{/if}
+									</div>
+								</div>
+							{/each}
+						</div>
+					{/if}
+				</div>
+
+				<div class="ob-modal-foot">
+					<span class="ob-muted">
+						{envPendingCount > 0 ? `${envPendingCount} unsaved change${envPendingCount === 1 ? '' : 's'}` : 'All changes saved'}
+					</span>
+					<div class="ob-actions-inline">
+						<button type="button" class="ob-btn" onclick={closeEnvModal}>Close</button>
+						<button
+							type="button"
+							class="ob-btn-primary"
+							disabled={envSaving || envPendingCount === 0}
+							onclick={saveEnvModal}
+						>
+							{envSaving ? 'Saving…' : envPendingCount > 0 ? `Save ${envPendingCount} change${envPendingCount === 1 ? '' : 's'}` : 'Saved'}
+						</button>
+					</div>
+				</div>
+			</div>
+		</div>
+	{/if}
 </div>
 
 <style>
@@ -2030,6 +2784,282 @@
 		.ob-input {
 			width: 100%;
 			min-width: 0;
+		}
+	}
+	.ob-setup-gate {
+		max-width: 520px;
+		margin: 56px auto 0;
+	}
+	.ob-gate-title {
+		display: inline-flex;
+		align-items: center;
+		gap: 7px;
+	}
+	.ob-gate-body {
+		display: flex;
+		flex-direction: column;
+		gap: 12px;
+		padding: 22px 24px 24px;
+	}
+	.ob-gate-body h1 {
+		margin: 0;
+		font-family: var(--font-display);
+		font-size: 20px;
+		font-weight: 700;
+		letter-spacing: -0.02em;
+	}
+	.ob-gate-body p {
+		margin: 0;
+		font-size: 13px;
+		line-height: 1.55;
+		color: var(--color-fg-muted);
+	}
+	.ob-gate-body code {
+		font-family: var(--font-mono);
+		font-size: 11.5px;
+		padding: 1px 5px;
+		border-radius: 5px;
+		background: var(--color-tray);
+		border: 1px solid var(--color-border);
+		color: var(--color-fg);
+	}
+	.ob-gate-input-row {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		margin-top: 4px;
+	}
+	.ob-gate-field {
+		position: relative;
+		flex: 1;
+		min-width: 0;
+		display: flex;
+		align-items: center;
+	}
+	.ob-gate-input {
+		width: 100%;
+		font-family: var(--font-mono);
+		font-size: 13.5px;
+		letter-spacing: 0.06em;
+		padding-right: 36px;
+	}
+	.ob-gate-eye {
+		position: absolute;
+		right: 6px;
+		width: 26px;
+		height: 26px;
+		border: none;
+		border-radius: 6px;
+		background: transparent;
+		color: var(--color-fg-muted);
+		display: grid;
+		place-items: center;
+		cursor: pointer;
+	}
+	.ob-gate-eye:hover {
+		background: var(--color-tray);
+		color: var(--color-fg);
+	}
+	.ob-gate-submit {
+		white-space: nowrap;
+		flex-shrink: 0;
+	}
+	.ob-gate-err {
+		margin: 0;
+		font-size: 12px;
+		color: var(--color-danger-text, #dc2626);
+		background: var(--color-danger-soft);
+		padding: 8px 11px;
+		border-radius: 8px;
+	}
+	.ob-modal-backdrop {
+		position: fixed;
+		inset: 0;
+		z-index: 80;
+		background: color-mix(in srgb, #000 48%, transparent);
+		backdrop-filter: blur(4px);
+		display: grid;
+		place-items: center;
+		padding: 20px;
+	}
+	.ob-modal {
+		width: min(760px, 100%);
+		max-height: min(82vh, 720px);
+		display: flex;
+		flex-direction: column;
+		border-radius: 16px;
+		border: 1px solid var(--color-border);
+		background: var(--color-surface);
+		box-shadow: 0 24px 60px rgba(0, 0, 0, 0.28);
+		overflow: hidden;
+	}
+	.ob-modal-head {
+		padding: 14px 18px;
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 12px;
+		border-bottom: 1px solid var(--color-border);
+		background: var(--color-tray);
+	}
+	.ob-modal-title {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		min-width: 0;
+		color: var(--color-fg);
+	}
+	.ob-modal-title h3 {
+		margin: 0;
+		font-size: 14.5px;
+		font-weight: 650;
+		letter-spacing: -0.015em;
+	}
+	.ob-pill.mono {
+		font-family: var(--font-mono);
+		font-size: 10.5px;
+	}
+	.ob-modal-close {
+		width: 28px;
+		height: 28px;
+		border-radius: 8px;
+		border: 1px solid transparent;
+		background: transparent;
+		color: var(--color-fg-muted);
+		display: grid;
+		place-items: center;
+		cursor: pointer;
+	}
+	.ob-modal-close:hover {
+		background: var(--color-surface);
+		border-color: var(--color-border);
+		color: var(--color-fg);
+	}
+	.ob-modal-tools {
+		padding: 12px 18px;
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 10px;
+		flex-wrap: wrap;
+		border-bottom: 1px solid var(--color-border);
+	}
+	.ob-env-search {
+		flex: 1 1 200px;
+		min-width: 160px;
+	}
+	.ob-modal-body {
+		padding: 14px 18px;
+		overflow-y: auto;
+		display: flex;
+		flex-direction: column;
+		gap: 12px;
+	}
+	.ob-env-note {
+		margin: 0;
+		font-size: 12px;
+		line-height: 1.45;
+		color: var(--color-fg-muted);
+	}
+	.ob-env-empty {
+		padding: 28px 12px;
+		text-align: center;
+		font-size: 12.5px;
+		color: var(--color-fg-muted);
+	}
+	.ob-env-list {
+		display: flex;
+		flex-direction: column;
+		gap: 10px;
+	}
+	.ob-env-row {
+		padding: 12px;
+		border-radius: 11px;
+		border: 1px solid var(--color-border);
+		background: var(--color-tray);
+		display: flex;
+		flex-direction: column;
+		gap: 8px;
+	}
+	.ob-env-meta {
+		display: flex;
+		flex-direction: column;
+		gap: 3px;
+	}
+	.ob-env-meta-top {
+		display: flex;
+		align-items: center;
+		flex-wrap: wrap;
+		gap: 6px;
+	}
+	.ob-env-meta-top strong {
+		font-size: 12.5px;
+		font-weight: 600;
+	}
+	.ob-env-meta-top code {
+		font-family: var(--font-mono);
+		font-size: 10.5px;
+		padding: 1px 5px;
+		border-radius: 5px;
+		background: var(--color-surface);
+		border: 1px solid var(--color-border);
+		color: var(--color-fg-muted);
+	}
+	.ob-env-desc {
+		font-size: 11.5px;
+		line-height: 1.4;
+		color: var(--color-fg-muted);
+	}
+	.ob-env-controls {
+		display: flex;
+		align-items: center;
+		gap: 10px;
+	}
+	.ob-env-input {
+		flex: 1;
+		width: 100%;
+		font-family: var(--font-mono);
+		font-size: 12px;
+	}
+	.ob-env-clear-btn {
+		height: 36px;
+		padding: 0 12px;
+		border-radius: 9px;
+		border: 1px solid var(--color-border);
+		background: var(--color-surface);
+		color: var(--color-fg-muted);
+		font-size: 12px;
+		font-weight: 500;
+		cursor: pointer;
+		white-space: nowrap;
+		flex-shrink: 0;
+		transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+	}
+	.ob-env-clear-btn:hover {
+		color: var(--color-fg);
+		border-color: var(--color-border-strong, var(--color-fg-muted));
+	}
+	.ob-env-clear-btn.is-active {
+		border-color: var(--color-danger-text, #dc2626);
+		background: var(--color-danger-soft);
+		color: var(--color-danger-text, #dc2626);
+	}
+	.ob-modal-foot {
+		padding: 12px 18px;
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 12px;
+		border-top: 1px solid var(--color-border);
+		background: var(--color-tray);
+	}
+	@media (max-width: 560px) {
+		.ob-gate-input-row {
+			flex-direction: column;
+			align-items: stretch;
+		}
+		.ob-modal {
+			max-height: 90vh;
 		}
 	}
 </style>

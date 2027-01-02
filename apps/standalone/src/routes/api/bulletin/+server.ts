@@ -11,7 +11,7 @@ import {
 import { isCustomEmojisEnabled } from '$lib/server/emojis';
 import { jsonWithEtag } from '$lib/server/http-cache';
 import { emitLiveEvent } from '$lib/server/live-events';
-import { isR2Configured } from '$lib/server/r2-upload';
+import { isImageUploadConfigured } from '$lib/server/image-upload';
 import { canManageProgramConfig } from '$lib/server/ysws-config-store';
 import type { RequestHandler } from './$types';
 
@@ -30,7 +30,7 @@ export const GET: RequestHandler = async ({ request, locals }) => {
 		posts,
 		unreadCount,
 		isElevated,
-		uploadsConfigured: isR2Configured(),
+		uploadsConfigured: await isImageUploadConfigured(),
 		emojisEnabled: isCustomEmojisEnabled()
 	});
 };

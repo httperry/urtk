@@ -1,6 +1,6 @@
 import { getBulletinReviewerActor, listBulletinPosts } from '$lib/server/bulletin-store';
 import { getEmojiCatalog, isCustomEmojisEnabled } from '$lib/server/emojis';
-import { isR2Configured } from '$lib/server/r2-upload';
+import { isImageUploadConfigured } from '$lib/server/image-upload';
 import { canManageProgramConfig, getResolvedYswsConfig, getYswsConfigOverrideForSsr } from '$lib/server/ysws-config-store';
 import { isHostConnectorConfigured } from '$lib/server/connector';
 import { DEFAULT_YSWS_CONFIG } from '$lib/ysws-config';
@@ -26,7 +26,7 @@ export const load: PageServerLoad = async ({ locals }) => {
 		posts,
 		unreadCount,
 		isElevated,
-		uploadsConfigured: isR2Configured(),
+		uploadsConfigured: await isImageUploadConfigured(),
 		emojisEnabled,
 		customEmojis: initialEmojis,
 		bulletinConfig,

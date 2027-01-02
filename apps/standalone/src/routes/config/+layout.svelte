@@ -1840,10 +1840,14 @@
 											/>
 										{/if}
 										{#if row.isSet}
-											<label class="cf-check">
-												<input type="checkbox" bind:checked={envClears[row.key]} />
-												<span>Clear</span>
-											</label>
+											<button
+												type="button"
+												class="cf-env-clear-btn"
+												class:is-active={!!envClears[row.key]}
+												onclick={() => (envClears[row.key] = !envClears[row.key])}
+											>
+												{envClears[row.key] ? 'Undo' : 'Clear'}
+											</button>
 										{/if}
 									</div>
 								</div>
@@ -3301,6 +3305,29 @@
 		font-size: 12px;
 		color: var(--color-fg-muted);
 		white-space: nowrap;
+	}
+	.cf-env-clear-btn {
+		height: 32px;
+		padding: 0 11px;
+		border-radius: 8px;
+		border: 1px solid var(--color-border);
+		background: var(--color-surface);
+		color: var(--color-fg-muted);
+		font-size: 12px;
+		font-weight: 500;
+		cursor: pointer;
+		white-space: nowrap;
+		flex-shrink: 0;
+		transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+	}
+	.cf-env-clear-btn:hover {
+		color: var(--color-fg);
+		border-color: var(--color-border-strong, var(--color-fg-muted));
+	}
+	.cf-env-clear-btn.is-active {
+		border-color: var(--color-danger-text, #dc2626);
+		background: var(--color-danger-soft);
+		color: var(--color-danger-text, #dc2626);
 	}
 
 	.cf-tracker-row {
